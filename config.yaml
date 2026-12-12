@@ -1,41 +1,60 @@
+# Shared runtime configuration (owner: P6).
+# Every program reads this file. Change a value here once instead of in code.
+# Any value can be overridden on the command line, e.g.
+#   python controller/controller_client.py --set network.protocol=udp --set impairments.delay_ms=40
+
 project:
   name: "Remote DC Motor Speed & Position Control Digital Twin"
   course: "ENME506"
-  sample_time_s: 0.01
-  plant_step_s: 0.001
+  sample_time_s: 0.01        # Ts: controller period and plant publish period (100 Hz)
+  plant_step_s: 0.001        # h: plant integration step (1 ms)
 
 network:
-  protocol: "tcp"
-  host: "127.0.0.1"
-  tcp_port: 5000
-  udp_port: 5001
+  protocol: "tcp"            # "tcp" or "udp"  <- the one line that switches transport
+  host: "127.0.0.1"          # IP of the laptop running plant_server.py
+  bind: "0.0.0.0"            # the plant listens on all interfaces (needed for two laptops)
+  tcp_port: 5000             # plant TCP port
+  udp_port: 5001             # plant UDP port
+  ui_host: "127.0.0.1"       # IP of the laptop running the UI
+  ui_port: 5002              # controller -> UI   (ui_telemetry, UDP)
+  ui_config_port: 5003       # UI -> controller   (ui_config, UDP)
+  tcp_nodelay: true          # disable Nagle on TCP links
+  stale_timeout_ms: 50       # state older than this -> integrator frozen (stale-data rule)
+  watchdog_ms: 500           # no fresh data for this long -> output 0 V (both sides)
 
 motor:
-  inertia: 0.01
-  friction: 0.1
-  torque_constant: 0.01
-  armature_resistance: 1.0
-  armature_inductance: 0.5
+  inertia: 0.01              # J  [kg m^2]
+  friction: 0.1              # b  [N m s]
+  torque_constant: 0.01      # K  [N m/A] = [V s/rad]
+  armature_resistance: 1.0   # R  [ohm]
+  armature_inductance: 0.5   # L  [H]
+  integrator: "rk4"          # "euler" or "rk4" (both validated against MATLAB)
 
 control:
-  mode: "speed"
+  mode: "speed"              # "speed" or "position"
   setpoint:
-    speed_rad_s: 1.0
+    # 0.5 rad/s needs ~5 V in steady state. 1.0 rad/s needs ~10 V, which leaves
+    # only 2 V of headroom below the 12 V limit and hides delay effects.
+    speed_rad_s: 0.5
     position_rad: 1.0
-  speed_pid:
+  step_time_s: 0.5           # setpoint steps from 0 to the setpoint at this time
+  speed_pid:                 # MS1 design: PM 94.6 deg, delay margin 87 ms (no D filter)
     kp: 100.0
     ki: 200.0
     kd: 10.0
-  position_pid:
-    kp: 100.0
-    ki: 20.0
-    kd: 10.0
+  position_pid:              # MS4 retune (was 100/20/10: PM 23 deg, 16 % overshoot)
+    kp: 60.0
+    ki: 2.0
+    kd: 20.0
+  d_filter_n: 200.0          # derivative filter pole N [rad/s]
   voltage_limit_v: 12.0
 
-impairments:
-  delay_ms: 0
-  jitter_ms: 0
-  loss_percent: 0
+impairments:                 # applied in the controller's link (both directions)
+  delay_ms: 0                # added ROUND-TRIP delay (half on each direction)
+  jitter_ms: 0               # +/- uniform jitter added to each one-way delay
+  loss_percent: 0            # per message, each direction
+  tcp_rto_ms: 200            # TCP: a "lost" segment blocks the stream for one RTO
+  seed: 1
 
 logging:
   directory: "logs"
