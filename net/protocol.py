@@ -74,3 +74,38 @@ def decode(data: bytes | str) -> dict | None:
     if fields is None or any(f not in msg for f in fields):
         return None
     return msg
+
+
+# --- TCP framing helpers used by P3's net/tcp_link.py -------------------------------
+class ProtocolError(ValueError):
+    """Raised when a message cannot be encoded."""
+
+
+def encode_message(msg: dict) -> bytes:
+    """Dict -> one newline-terminated JSON frame for TCP."""
+    try:
+        return encode(msg) + b"\n"
+    except (TypeError, ValueError) as exc:
+        raise ProtocolError(f"cannot encode message: {exc}") from exc
+
+
+class TCPFrameDecoder:
+    """Collects TCP bytes and returns complete messages; bad or invalid lines are skipped."""
+    def __init__(self, max_buffer: int = 1 << 20):
+        self._buf = b""
+        self._max = max_buffer
+
+    def feed(self, chunk: bytes) -> list[dict]:
+        self._buf += chunk
+        if len(self._buf) > self._max:          # protect against a stream with no newlines
+            self._buf = b""
+            raise ProtocolError("TCP frame too long")
+        *lines, self._buf = self._buf.split(b"\n")
+        out = []
+        for line in lines:
+            line = line.strip()
+            if line:
+                msg = decode(line)
+                if msg is not None:
+                    out.append(msg)
+        return out
