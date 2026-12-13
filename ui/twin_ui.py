@@ -3,21 +3,20 @@
 
 Single-file, standard-library implementation (Python 3.9+; Tkinter included).
 
-Run:
-    python ENME506_Milestone3_Part5.py
-    python ENME506_Milestone3_Part5.py --protocol UDP
+Run from the repo folder (so config.yaml is found):
+    python ui/twin_ui.py
+    python ui/twin_ui.py --controller-host 192.168.1.20     (two laptops)
 
-Network contract (from Project 6.2 Recovery Plan):
-  Controller -> UI: ui_telemetry JSON. TCP uses newline-delimited JSON;
-  UDP uses one JSON object per datagram. Fields:
-      seq, t_send, r, omega, theta, u, error, rtt_ms,
-      sent, received, lost
-  UI -> Controller: ui_config JSON over TCP, fields:
-      mode, protocol, setpoint, delay, loss
-
-Ports/addresses in this file are sensible defaults only. The team must align
-ui_host/ui_port/controller_host/controller_port with the shared config.yaml
-and the controller's actual ui_config receiver.
+Network contract (matches controller/controller_client.py and config.yaml):
+  Controller -> UI: ui_telemetry, one JSON object per UDP datagram, to
+      network.ui_port (5002). Fields: seq, t_send, r, omega, theta, u, error,
+      rtt_ms, sent, received, lost, mode, protocol, delay_ms, jitter_ms, loss_percent
+  UI -> Controller: ui_config, one JSON object per UDP datagram, to
+      network.ui_config_port (5003). Fields:
+      type="ui_config", mode ("speed"/"position"), protocol ("tcp"/"udp", the
+      controller<->plant link), setpoint, delay_ms, jitter_ms, loss_percent
+Telemetry and ui_config are always UDP; the TCP/UDP choice in the UI only
+switches the controller<->plant link.
 """
 from __future__ import annotations
 
@@ -37,8 +36,8 @@ DEFAULTS = {
     "ui_host": "0.0.0.0",
     "ui_port": 5002,
     "controller_host": "127.0.0.1",
-    "controller_port": 5001,
-    "protocol": "TCP",
+    "controller_port": 5003,      # controller's ui_config port (config.yaml: ui_config_port)
+    "protocol": "TCP",            # controller<->plant link (config.yaml: network.protocol)
     "refresh_ms": 100,
 }
 
@@ -53,7 +52,9 @@ def read_config(path="config.yaml"):
                 if not line or ":" not in line:
                     continue
                 key, value = (part.strip() for part in line.split(":", 1))
-                if key not in cfg:
+                if key == "ui_config_port":
+                    key = "controller_port"
+                if key == "ui_host" or key not in cfg:   # the UI always binds 0.0.0.0
                     continue
                 value = value.strip("\"'")
                 if key.endswith("_port") or key == "refresh_ms":
@@ -190,22 +191,27 @@ class TelemetryReceiver:
 
 
 class ConfigSender:
-    """Send the agreed ui_config message to the controller over TCP."""
-    def __init__(self, host, port, timeout=1.0):
-        self.host, self.port, self.timeout = host, int(port), timeout
+    """Send one ui_config datagram to the controller's ui_config_port (UDP)."""
+    def __init__(self, host, port):
+        self.host, self.port = host, int(port)
 
-    def send(self, *, mode, protocol, setpoint, delay, loss):
+    def send(self, *, mode, protocol, setpoint, delay_ms, jitter_ms, loss_percent):
         message = {
             "type": "ui_config",
-            "mode": str(mode).lower(),
-            "protocol": str(protocol).upper(),
+            "t_send": time.time(),
+            "mode": str(mode).lower(),              # "speed" or "position"
+            "protocol": str(protocol).lower(),      # "tcp" or "udp"
             "setpoint": float(setpoint),
-            "delay": float(delay),
-            "loss": float(loss),
+            "delay_ms": float(delay_ms),
+            "jitter_ms": float(jitter_ms),
+            "loss_percent": float(loss_percent),
         }
-        payload = (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
-        with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
-            sock.sendall(payload)
+        payload = json.dumps(message, separators=(",", ":")).encode("utf-8")
+        # UDP is connectionless: sendto() succeeds even if the controller is not
+        # running. The controller prints "ui_config applied" when it gets it, and
+        # the telemetry (mode / r) changes in the UI.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(payload, (self.host, self.port))
         return message
 
 
@@ -279,8 +285,9 @@ class DigitalTwinUI:
             "controller_port": tk.StringVar(value=str(config["controller_port"])),
             "protocol": tk.StringVar(value=str(config["protocol"]).upper()),
             "mode": tk.StringVar(value="speed"),
-            "setpoint": tk.DoubleVar(value=1.0),   # rad/s; motor max is about 1.2 rad/s at 12 V
+            "setpoint": tk.DoubleVar(value=0.5),   # rad/s; motor max is about 1.2 rad/s at 12 V
             "delay": tk.DoubleVar(value=0.0),
+            "jitter": tk.DoubleVar(value=0.0),
             "loss": tk.DoubleVar(value=0.0),
             "status": tk.StringVar(value="NOT CONNECTED"),
         }
@@ -322,12 +329,12 @@ class DigitalTwinUI:
         connection.pack(fill="x", padx=14, pady=(0, 9))
         fields = [("UI bind IP", "host", 14), ("UI port", "port", 7),
                   ("Controller IP", "controller_host", 14),
-                  ("Config port", "controller_port", 7)]
+                  ("ui_config port", "controller_port", 7)]
         for col, (label, key, width) in enumerate(fields):
             ttk.Label(connection, text=label).grid(row=0, column=col * 2, padx=(3, 4), sticky="w")
             ttk.Entry(connection, textvariable=self.vars[key], width=width).grid(
                 row=0, column=col * 2 + 1, padx=(0, 10), sticky="w")
-        ttk.Label(connection, text="Telemetry").grid(row=0, column=8, padx=(2, 4))
+        ttk.Label(connection, text="Plant link").grid(row=0, column=8, padx=(2, 4))
         ttk.Combobox(connection, textvariable=self.vars["protocol"], values=("TCP", "UDP"),
                      state="readonly", width=7).grid(row=0, column=9, padx=3)
         ttk.Button(connection, text="Restart listener", command=self.start_listener).grid(
@@ -377,17 +384,25 @@ class DigitalTwinUI:
         controls = ttk.LabelFrame(side, text="CONTROL & NETWORK SETTINGS", padding=12)
         controls.pack(fill="x", pady=4)
         ttk.Label(controls, text="Control mode").pack(anchor="w")
-        ttk.Combobox(controls, textvariable=self.vars["mode"], values=("speed", "pos"),
-                     state="readonly").pack(fill="x", pady=(3, 9))
-        ttk.Label(controls, text="Setpoint (rad/s in speed mode, rad in pos mode)").pack(anchor="w")
-        self.setpoint_value = ttk.Label(controls, text="1.00")
+        mode_box = ttk.Combobox(controls, textvariable=self.vars["mode"],
+                                values=("speed", "position"), state="readonly")
+        mode_box.pack(fill="x", pady=(3, 9))
+        mode_box.bind("<<ComboboxSelected>>", lambda _e: self._mode_changed())
+        ttk.Label(controls, text="Setpoint (rad/s in speed mode, rad in position mode)").pack(anchor="w")
+        self.setpoint_value = ttk.Label(controls, text="0.50 rad/s")
         self.setpoint_value.pack(anchor="e")
-        ttk.Scale(controls, from_=0, to=1.2, variable=self.vars["setpoint"],
-                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
+        self.setpoint_scale = ttk.Scale(controls, from_=0, to=1.2, variable=self.vars["setpoint"],
+                                        command=lambda _v: self._update_control_labels())
+        self.setpoint_scale.pack(fill="x", pady=(0, 9))
         ttk.Label(controls, text="Artificial delay (ms)").pack(anchor="w")
         self.delay_value = ttk.Label(controls, text="0 ms")
         self.delay_value.pack(anchor="e")
         ttk.Scale(controls, from_=0, to=150, variable=self.vars["delay"],
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
+        ttk.Label(controls, text="Jitter (ms)").pack(anchor="w")
+        self.jitter_value = ttk.Label(controls, text="0 ms")
+        self.jitter_value.pack(anchor="e")
+        ttk.Scale(controls, from_=0, to=50, variable=self.vars["jitter"],
                   command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
         ttk.Label(controls, text="Packet loss (%)").pack(anchor="w")
         self.loss_value = ttk.Label(controls, text="0.0 %")
@@ -413,13 +428,25 @@ class DigitalTwinUI:
                       row=0, column=1, sticky="e", padx=6)
         network.columnconfigure(1, weight=1)
         ttk.Label(self.root,
-                  text="ui_telemetry: TCP newline JSON or UDP datagrams     •     ui_config: TCP JSON line",
+                  text="ui_telemetry: UDP datagrams in (port 5002)     •     ui_config: UDP datagram out (port 5003)",
                   foreground="#91a4bd", padding=(14, 5)).pack(fill="x")
 
     def _update_control_labels(self):
         self.setpoint_value.configure(text=f"{self.vars['setpoint'].get():.2f}")
+        unit = "rad/s" if self.vars["mode"].get() == "speed" else "rad"
+        self.setpoint_value.configure(text=f"{self.vars['setpoint'].get():.2f} {unit}")
         self.delay_value.configure(text=f"{self.vars['delay'].get():.0f} ms")
+        self.jitter_value.configure(text=f"{self.vars['jitter'].get():.0f} ms")
         self.loss_value.configure(text=f"{self.vars['loss'].get():.1f} %")
+
+    def _mode_changed(self):
+        # Speed: 0-1.2 rad/s (about the 12 V limit). Position: 0-2*pi rad.
+        if self.vars["mode"].get() == "speed":
+            self.setpoint_scale.configure(to=1.2)
+            self.vars["setpoint"].set(min(self.vars["setpoint"].get(), 1.2))
+        else:
+            self.setpoint_scale.configure(to=6.28)
+        self._update_control_labels()
 
     def start_listener(self):
         self.stop_listener(update_status=False)
@@ -427,7 +454,7 @@ class DigitalTwinUI:
             port = int(self.vars["port"].get())
             if not 1 <= port <= 65535:
                 raise ValueError
-            protocol = self.vars["protocol"].get().upper()
+            protocol = "UDP"    # the controller always sends ui_telemetry over UDP
             self.receiver = TelemetryReceiver(self.vars["host"].get().strip(), port,
                                               protocol, self.events)
             self.receiver.start()
@@ -454,7 +481,9 @@ class DigitalTwinUI:
             sender = ConfigSender(self.vars["controller_host"].get().strip(), port)
             settings = dict(mode=self.vars["mode"].get(), protocol=protocol,
                             setpoint=self.vars["setpoint"].get(),
-                            delay=self.vars["delay"].get(), loss=self.vars["loss"].get())
+                            delay_ms=self.vars["delay"].get(),
+                            jitter_ms=self.vars["jitter"].get(),
+                            loss_percent=self.vars["loss"].get())
         except ValueError as exc:
             self.vars["status"].set(f"ui_config not sent: {exc}")
             return
@@ -464,14 +493,12 @@ class DigitalTwinUI:
         # self.events and is shown in the status line by _poll().
         threading.Thread(target=self._send_config_worker, args=(sender, settings),
                          daemon=True).start()
-        # Apply the selected transport to the incoming telemetry stream too.
-        if self.receiver and self.receiver.protocol != protocol:
-            self.start_listener()
 
     def _send_config_worker(self, sender, settings):
         try:
             message = sender.send(**settings)
-            self.events.put(("info", f"ui_config sent successfully  •  {message['protocol']}"))
+            self.events.put(("info", f"ui_config sent  •  {message['mode']}  •  link {message['protocol']}"
+                                     f"  •  {message['delay_ms']:.0f} ms"))
         except OSError as exc:
             self.events.put(("warning", f"ui_config not sent (controller unavailable): {exc}"))
 
@@ -562,16 +589,16 @@ def main():
     parser = argparse.ArgumentParser(description="ENME506 Milestone 3 P5 live Digital Twin UI")
     parser.add_argument("--host", default=None, help="UI bind IP (default: config.yaml or 0.0.0.0)")
     parser.add_argument("--port", type=int, default=None, help="UI telemetry port")
-    parser.add_argument("--protocol", choices=("TCP", "UDP"), default=None,
-                        help="Incoming telemetry transport")
+    parser.add_argument("--controller-host", default=None,
+                        help="Controller IP for ui_config (default 127.0.0.1)")
     args = parser.parse_args()
     cfg = read_config()
     if args.host is not None:
         cfg["ui_host"] = args.host
     if args.port is not None:
         cfg["ui_port"] = args.port
-    if args.protocol is not None:
-        cfg["protocol"] = args.protocol
+    if args.controller_host is not None:
+        cfg["controller_host"] = args.controller_host
     root = tk.Tk()
     DigitalTwinUI(root, cfg)
     root.mainloop()
