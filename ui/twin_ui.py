@@ -322,7 +322,7 @@ class DigitalTwinUI:
         header.pack(fill="x")
         ttk.Label(header, text="REMOTE DC MOTOR  /  DIGITAL TWIN",
                   font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(header, text="ENME506   •   MILESTONE 3   •   P5",
+        ttk.Label(header, text="ENME506   •   PROJECT 6.2   •   GIU W26",
                   foreground="#70c7bd").pack(side="right")
 
         connection = ttk.LabelFrame(self.root, text="LIVE CONNECTION", padding=10)
