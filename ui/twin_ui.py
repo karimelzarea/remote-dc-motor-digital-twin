@@ -198,6 +198,7 @@ class ConfigSender:
     def send(self, *, mode, protocol, setpoint, delay_ms, jitter_ms, loss_percent):
         message = {
             "type": "ui_config",
+            "seq": int(time.time() * 1000),
             "t_send": time.time(),
             "mode": str(mode).lower(),              # "speed" or "position"
             "protocol": str(protocol).lower(),      # "tcp" or "udp"
