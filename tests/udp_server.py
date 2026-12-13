@@ -15,13 +15,19 @@ def main():
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
+    sock.settimeout(1.0)   # wake up every second so Ctrl+C works on Windows
 
     print(f"[SERVER] Listening on {args.host}:{args.port}")
     print("[SERVER] Press Ctrl+C to stop.")
 
     try:
         while True:
-            data, client_address = sock.recvfrom(4096)
+            try:
+                data, client_address = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except ConnectionResetError:
+                continue   # Windows quirk: a client closed before our echo arrived - harmless
             message = data.decode("utf-8", errors="replace")
             timestamp = datetime.now().strftime("%H:%M:%S")
             print(f"[{timestamp}] Received from {client_address}: {message}")
