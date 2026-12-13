@@ -40,9 +40,26 @@ class SeqTracker:
         return False
 
 
+def _disable_windows_udp_reset(sock: socket.socket) -> None:
+    """Windows only: stop reporting ICMP "port unreachable" as ConnectionResetError.
+
+    On Windows, when we send a datagram to a port where nobody listens any more (e.g. a
+    controller that has just exited), the NEXT recvfrom() on this socket raises
+    ConnectionResetError (WinError 10054). For UDP this means nothing - there is no
+    connection - but it used to stop the reader thread for good, so the plant never
+    heard a second controller. This switches that report off. Other systems don't have it.
+    """
+    if hasattr(socket, "SIO_UDP_CONNRESET"):
+        try:
+            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except (OSError, ValueError):
+            pass
+
+
 class _UdpSocket:
     def __init__(self, sock: socket.socket):
         self._sock = sock
+        _disable_windows_udp_reset(self._sock)
         self._sock.settimeout(RECV_TIMEOUT_S)
         self._rx = collections.deque()
         self._closed = threading.Event()
@@ -62,8 +79,10 @@ class _UdpSocket:
                 data, addr = self._sock.recvfrom(MAX_DATAGRAM)
             except socket.timeout:
                 continue
+            except ConnectionResetError:
+                continue      # Windows UDP quirk (see _disable_windows_udp_reset): harmless, keep reading
             except OSError:
-                break
+                break         # the socket was closed
             msg = protocol.decode(data)
             if msg is None:
                 self.bad_datagrams += 1
