@@ -1,14 +1,27 @@
-"""
-ENME506 Project 6.2 — P5 Digital Twin UI
-Run: python p5_digital_twin_ui.py
-Optional config.yaml (PyYAML is not required; simple key:value settings are read).
-Telemetry: newline-delimited JSON sent by the controller to this UI's TCP port.
-Expected telemetry fields: seq, t_send, r, omega, theta, u, error, rtt_ms,
-                           sent, received, lost
-UI config fields: mode, protocol, setpoint, delay, loss
-"""
+#!/usr/bin/env python3
+"""ENME506 Project 6.2 — Milestone 3 / P5: Live Digital-Twin UI.
 
-import csv
+Single-file, standard-library implementation (Python 3.9+; Tkinter included).
+
+Run:
+    python ENME506_Milestone3_Part5.py
+    python ENME506_Milestone3_Part5.py --protocol UDP
+
+Network contract (from Project 6.2 Recovery Plan):
+  Controller -> UI: ui_telemetry JSON. TCP uses newline-delimited JSON;
+  UDP uses one JSON object per datagram. Fields:
+      seq, t_send, r, omega, theta, u, error, rtt_ms,
+      sent, received, lost
+  UI -> Controller: ui_config JSON over TCP, fields:
+      mode, protocol, setpoint, delay, loss
+
+Ports/addresses in this file are sensible defaults only. The team must align
+ui_host/ui_port/controller_host/controller_port with the shared config.yaml
+and the controller's actual ui_config receiver.
+"""
+from __future__ import annotations
+
+import argparse
 import json
 import math
 import queue
@@ -16,7 +29,8 @@ import socket
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from collections import deque
+from tkinter import ttk, messagebox
 
 APP_TITLE = "ENME506 | Remote DC Motor Digital Twin"
 DEFAULTS = {
@@ -24,396 +38,544 @@ DEFAULTS = {
     "ui_port": 5002,
     "controller_host": "127.0.0.1",
     "controller_port": 5001,
+    "protocol": "TCP",
     "refresh_ms": 100,
-    "demo_mode": True,
 }
 
-def read_simple_config(path="config.yaml"):
+
+def read_config(path="config.yaml"):
+    """Read the small flat subset of YAML used by this project; no dependency."""
     cfg = DEFAULTS.copy()
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            for raw in f:
+        with open(path, "r", encoding="utf-8") as stream:
+            for raw in stream:
                 line = raw.split("#", 1)[0].strip()
                 if not line or ":" not in line:
                     continue
-                key, value = [x.strip() for x in line.split(":", 1)]
-                if key in cfg:
-                    if value.lower() in ("true", "false"):
-                        cfg[key] = value.lower() == "true"
-                    else:
-                        try:
-                            cfg[key] = int(value)
-                        except ValueError:
-                            cfg[key] = value.strip("\"'")
+                key, value = (part.strip() for part in line.split(":", 1))
+                if key not in cfg:
+                    continue
+                value = value.strip("\"'")
+                if key.endswith("_port") or key == "refresh_ms":
+                    cfg[key] = int(value)
+                elif key == "protocol":
+                    cfg[key] = value.upper()
+                else:
+                    cfg[key] = value
     except FileNotFoundError:
         pass
     return cfg
 
+
+def normalize_telemetry(obj, protocol="TCP"):
+    """Normalize agreed ui_telemetry fields and tolerate legacy aliases."""
+    if not isinstance(obj, dict):
+        raise ValueError("Telemetry must be a JSON object")
+    if "omega" not in obj:
+        raise ValueError("Telemetry is missing required field: omega")
+
+    def number(key, *aliases, default=0.0):
+        value = obj.get(key)
+        if value is None:
+            for alias in aliases:
+                if obj.get(alias) is not None:
+                    value = obj[alias]
+                    break
+        return default if value is None else float(value)
+
+    return {
+        "seq": obj.get("seq"),
+        "t_send": obj.get("t_send", obj.get("timestamp")),
+        "r": number("r", "setpoint"),
+        "omega": number("omega"),
+        "theta": number("theta"),
+        "u": number("u", "voltage"),
+        "error": number("error", default=math.nan),
+        "rtt_ms": number("rtt_ms", "rtt", default=math.nan),
+        "sent": obj.get("sent", obj.get("packets_sent")),
+        "received": obj.get("received", obj.get("packets_received")),
+        "lost": obj.get("lost", obj.get("packets_lost")),
+        "mode": str(obj.get("mode", "speed")).lower(),
+        "protocol": str(obj.get("protocol", protocol)).upper(),
+        "_rx_time": time.perf_counter(),
+    }
+
+
+class TelemetryReceiver:
+    """Threaded TCP/UDP receiver; Tk widgets are updated only by the UI thread."""
+    def __init__(self, host, port, protocol, output_queue):
+        self.host, self.port = host, int(port)
+        self.protocol = protocol.upper()
+        if self.protocol not in ("TCP", "UDP"):
+            raise ValueError("Protocol must be TCP or UDP")
+        self.output_queue = output_queue
+        self.stop_event = threading.Event()
+        self.sock = None
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def _decode(self, payload):
+        try:
+            data = json.loads(payload.decode("utf-8").strip())
+            self.output_queue.put(("telemetry", normalize_telemetry(data, self.protocol)))
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.output_queue.put(("warning", f"Ignored invalid telemetry: {exc}"))
+
+    def _run(self):
+        try:
+            if self.protocol == "UDP":
+                self._run_udp()
+            else:
+                self._run_tcp()
+        except OSError as exc:
+            if not self.stop_event.is_set():
+                self.error = str(exc)
+                self.output_queue.put(("error", self.error))
+
+    def _bind(self, kind):
+        self.sock = socket.socket(socket.AF_INET, kind)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind((self.host, self.port))
+        self.sock.settimeout(0.4)
+
+    def _run_udp(self):
+        self._bind(socket.SOCK_DGRAM)
+        while not self.stop_event.is_set():
+            try:
+                payload, _address = self.sock.recvfrom(65535)
+                self._decode(payload)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _run_tcp(self):
+        self._bind(socket.SOCK_STREAM)
+        self.sock.listen(5)
+        while not self.stop_event.is_set():
+            try:
+                conn, _address = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(0.4)
+                buffer = b""
+                while not self.stop_event.is_set():
+                    try:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        buffer += chunk
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            if line.strip():
+                                self._decode(line)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+
+
+class ConfigSender:
+    """Send the agreed ui_config message to the controller over TCP."""
+    def __init__(self, host, port, timeout=1.0):
+        self.host, self.port, self.timeout = host, int(port), timeout
+
+    def send(self, *, mode, protocol, setpoint, delay, loss):
+        message = {
+            "type": "ui_config",
+            "mode": str(mode).lower(),
+            "protocol": str(protocol).upper(),
+            "setpoint": float(setpoint),
+            "delay": float(delay),
+            "loss": float(loss),
+        }
+        payload = (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
+        with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+            sock.sendall(payload)
+        return message
+
+
+class MiniPlot(tk.Canvas):
+    """Lightweight scrolling plot, avoiding non-standard plotting packages."""
+    def __init__(self, master, title, unit, **kwargs):
+        super().__init__(master, background="#111c2e", highlightthickness=1,
+                         highlightbackground="#26364d", **kwargs)
+        self.title, self.unit, self.series = title, unit, []
+        self.bind("<Configure>", lambda _event: self.redraw())
+
+    def set_series(self, series):
+        self.series = series
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        width, height = max(self.winfo_width(), 230), max(self.winfo_height(), 145)
+        left, right, top, bottom = 48, width - 12, 30, height - 25
+        self.create_text(12, 9, text=self.title, anchor="nw", fill="#e7eef9",
+                         font=("Segoe UI", 9, "bold"))
+        for index in range(5):
+            y = top + index * (bottom - top) / 4
+            self.create_line(left, y, right, y, fill="#26364d")
+        values = [v for _name, seq, _color in self.series for v in seq if math.isfinite(v)]
+        if not values:
+            self.create_text((left + right) / 2, (top + bottom) / 2,
+                             text="Waiting for live telemetry", fill="#91a4bd")
+            return
+        low, high = min(values), max(values)
+        if abs(high - low) < 1e-9:
+            low, high = low - 1, high + 1
+        else:
+            margin = (high - low) * 0.12
+            low, high = low - margin, high + margin
+        count = max(len(seq) for _name, seq, _color in self.series)
+        for i in range(5):
+            value = high - i * (high - low) / 4
+            y = top + i * (bottom - top) / 4
+            self.create_text(left - 6, y, text=f"{value:.2f}", anchor="e",
+                             fill="#91a4bd", font=("Segoe UI", 7))
+        for name, seq, color in self.series:
+            if len(seq) < 2:
+                continue
+            offset = count - len(seq)
+            points = []
+            for i, value in enumerate(seq):
+                x = left + (offset + i) * (right - left) / max(count - 1, 1)
+                y = bottom - (value - low) * (bottom - top) / (high - low)
+                points.extend((x, y))
+            self.create_line(*points, fill=color, width=2, smooth=True)
+        self.create_text(right, height - 8, text=self.unit, anchor="e",
+                         fill="#91a4bd", font=("Segoe UI", 7))
+
+
 class DigitalTwinUI:
-    def __init__(self, root):
-        self.root = root
+    def __init__(self, root, config):
+        self.root, self.config = root, config
         self.root.title(APP_TITLE)
-        self.root.geometry("1120x760")
-        self.root.minsize(900, 650)
-
-        self.cfg = read_simple_config()
+        self.root.geometry("1260x850")
+        self.root.minsize(1000, 700)
         self.events = queue.Queue()
-        self.running = True
-        self.telemetry_socket = None
-        self.server_socket = None
-        self.csv_rows = []
-        self.csv_index = 0
-        self.demo_time = 0.0
-        self.theta = 0.0
-        self.last_update = time.time()
-        self.packet = {"seq": 0, "r": 1.0, "omega": 0.0, "theta": 0.0,
-                       "u": 0.0, "error": 1.0, "rtt_ms": 0.0,
-                       "sent": 0, "received": 0, "lost": 0}
-        self.mode = tk.StringVar(value="speed")
-        self.protocol = tk.StringVar(value="TCP")
-        self.setpoint = tk.DoubleVar(value=1.0)   # rad/s (motor max is about 1.2 rad/s at 12 V)
-        self.delay = tk.DoubleVar(value=0.0)
-        self.loss = tk.DoubleVar(value=0.0)
-        self.status = tk.StringVar(value="DEMO MODE — waiting for live telemetry")
-        self.source = tk.StringVar(value="Demo")
-        self._build_ui()
-        self._start_listener()
-        self._tick()
+        self.receiver = None
+        self.samples = deque(maxlen=240)
+        self.last_rx = None
+        self.closing = False
+        self.vars = {
+            "host": tk.StringVar(value=str(config["ui_host"])),
+            "port": tk.StringVar(value=str(config["ui_port"])),
+            "controller_host": tk.StringVar(value=str(config["controller_host"])),
+            "controller_port": tk.StringVar(value=str(config["controller_port"])),
+            "protocol": tk.StringVar(value=str(config["protocol"]).upper()),
+            "mode": tk.StringVar(value="speed"),
+            "setpoint": tk.DoubleVar(value=1.0),   # rad/s; motor max is about 1.2 rad/s at 12 V
+            "delay": tk.DoubleVar(value=0.0),
+            "loss": tk.DoubleVar(value=0.0),
+            "status": tk.StringVar(value="NOT CONNECTED"),
+        }
+        self.metric_vars = {key: tk.StringVar(value="—") for key in
+                            ("omega", "theta", "u", "error", "rtt", "seq", "packets")}
+        self._style()
+        self._build()
+        self.root.after(max(50, int(config["refresh_ms"])), self._poll)
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.after(250, self.start_listener)
 
-    def _build_ui(self):
-        self.root.configure(bg="#101827")
+    def _style(self):
+        self.root.configure(bg="#0b1220")
         style = ttk.Style()
         try:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("TFrame", background="#101827")
-        style.configure("Card.TFrame", background="#1b293b")
-        style.configure("TLabel", background="#1b293b", foreground="#e8eef7",
-                        font=("Arial", 10))
-        style.configure("Title.TLabel", background="#101827", foreground="#ffffff",
-                        font=("Arial", 20, "bold"))
-        style.configure("Value.TLabel", background="#1b293b", foreground="#55d6be",
-                        font=("Arial", 19, "bold"))
-        style.configure("TButton", font=("Arial", 10, "bold"), padding=6)
-        style.configure("TScale", background="#1b293b")
+        style.configure("TFrame", background="#0b1220")
+        style.configure("TLabelframe", background="#111c2e", foreground="#e7eef9")
+        style.configure("TLabelframe.Label", background="#111c2e", foreground="#a9bdd5",
+                        font=("Segoe UI", 9, "bold"))
+        style.configure("TLabel", background="#0b1220", foreground="#e7eef9",
+                        font=("Segoe UI", 9))
+        style.configure("TButton", padding=7, font=("Segoe UI", 9, "bold"))
+        style.configure("TEntry", fieldbackground="#17253a", foreground="#e7eef9")
+        style.configure("TCombobox", fieldbackground="#17253a", foreground="#e7eef9")
+        style.configure("Horizontal.TScale", background="#111c2e")
 
-        outer = ttk.Frame(self.root, padding=14)
-        outer.pack(fill="both", expand=True)
-        header = ttk.Frame(outer)
-        header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="REMOTE DC MOTOR | DIGITAL TWIN", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, textvariable=self.status, background="#101827",
-                  foreground="#55d6be").pack(side="right")
+    def _build(self):
+        header = ttk.Frame(self.root, padding=(16, 13))
+        header.pack(fill="x")
+        ttk.Label(header, text="REMOTE DC MOTOR  /  DIGITAL TWIN",
+                  font=("Segoe UI", 18, "bold")).pack(side="left")
+        ttk.Label(header, text="ENME506   •   MILESTONE 3   •   P5",
+                  foreground="#70c7bd").pack(side="right")
 
-        metrics = ttk.Frame(outer)
-        metrics.pack(fill="x", pady=(0, 12))
-        self.metric_labels = {}
-        metric_defs = [("Setpoint", "r", "rad/s"), ("Actual Speed", "omega", "rad/s"),
-                       ("Position", "theta", "rad"), ("Voltage", "u", "V"),
-                       ("Error", "error", "rad/s"), ("RTT", "rtt_ms", "ms")]
-        for title, key, unit in metric_defs:
-            card = ttk.Frame(metrics, style="Card.TFrame", padding=12)
-            card.pack(side="left", fill="both", expand=True, padx=4)
-            ttk.Label(card, text=title).pack(anchor="w")
-            val = ttk.Label(card, text="0.0", style="Value.TLabel")
-            val.pack(anchor="w", pady=(6, 0))
-            ttk.Label(card, text=unit).pack(anchor="w")
-            self.metric_labels[key] = val
+        connection = ttk.LabelFrame(self.root, text="LIVE CONNECTION", padding=10)
+        connection.pack(fill="x", padx=14, pady=(0, 9))
+        fields = [("UI bind IP", "host", 14), ("UI port", "port", 7),
+                  ("Controller IP", "controller_host", 14),
+                  ("Config port", "controller_port", 7)]
+        for col, (label, key, width) in enumerate(fields):
+            ttk.Label(connection, text=label).grid(row=0, column=col * 2, padx=(3, 4), sticky="w")
+            ttk.Entry(connection, textvariable=self.vars[key], width=width).grid(
+                row=0, column=col * 2 + 1, padx=(0, 10), sticky="w")
+        ttk.Label(connection, text="Telemetry").grid(row=0, column=8, padx=(2, 4))
+        ttk.Combobox(connection, textvariable=self.vars["protocol"], values=("TCP", "UDP"),
+                     state="readonly", width=7).grid(row=0, column=9, padx=3)
+        ttk.Button(connection, text="Restart listener", command=self.start_listener).grid(
+            row=0, column=10, padx=7)
+        ttk.Button(connection, text="Stop", command=self.stop_listener).grid(row=0, column=11, padx=3)
+        ttk.Label(connection, textvariable=self.vars["status"], foreground="#70c7bd",
+                  font=("Segoe UI", 9, "bold")).grid(row=1, column=0, columnspan=12,
+                                                       sticky="w", pady=(9, 0))
 
-        middle = ttk.Frame(outer)
-        middle.pack(fill="both", expand=True)
-        left = ttk.Frame(middle, style="Card.TFrame", padding=14)
-        left.pack(side="left", fill="y", padx=(0, 8))
-        right = ttk.Frame(middle, style="Card.TFrame", padding=12)
-        right.pack(side="left", fill="both", expand=True)
+        cards = ttk.Frame(self.root, padding=(11, 0))
+        cards.pack(fill="x")
+        metrics = [("ACTUAL SPEED  ω", "omega", "rad/s"), ("POSITION  θ", "theta", "rad"),
+                   ("CONTROL INPUT  u", "u", "V"), ("TRACKING ERROR", "error", ""),
+                   ("NETWORK RTT", "rtt", "ms"), ("SEQUENCE", "seq", "")]
+        for col, (title, key, unit) in enumerate(metrics):
+            card = tk.Frame(cards, bg="#111c2e", highlightbackground="#26364d",
+                            highlightthickness=1, padx=11, pady=9)
+            card.grid(row=0, column=col, sticky="nsew", padx=3, pady=5)
+            cards.columnconfigure(col, weight=1)
+            tk.Label(card, text=title, bg="#111c2e", fg="#91a4bd",
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w")
+            tk.Label(card, textvariable=self.metric_vars[key], bg="#111c2e", fg="#70c7bd",
+                     font=("Segoe UI", 18, "bold")).pack(anchor="w", pady=(3, 0))
+            if unit:
+                tk.Label(card, text=unit, bg="#111c2e", fg="#91a4bd",
+                         font=("Segoe UI", 8)).pack(anchor="w")
 
-        ttk.Label(left, text="CONTROL PANEL", font=("Arial", 13, "bold")).pack(anchor="w", pady=(0, 10))
-        ttk.Label(left, text="Operating mode").pack(anchor="w")
-        mode_box = ttk.Combobox(left, textvariable=self.mode, values=["speed", "pos"],
-                                state="readonly", width=22)
-        mode_box.pack(fill="x", pady=(3, 10))
-        mode_box.bind("<<ComboboxSelected>>", lambda e: self._send_config())
+        body = ttk.Frame(self.root, padding=(12, 3, 12, 10))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+        plots = ttk.Frame(body)
+        plots.grid(row=0, column=0, sticky="nsew", padx=(0, 9))
+        plots.columnconfigure((0, 1), weight=1)
+        plots.rowconfigure((0, 1), weight=1)
+        self.plot_speed = MiniPlot(plots, "SPEED TRACKING  /  actual vs reference", "rad/s")
+        self.plot_position = MiniPlot(plots, "MOTOR POSITION", "rad")
+        self.plot_voltage = MiniPlot(plots, "CONTROL VOLTAGE", "V")
+        self.plot_error = MiniPlot(plots, "TRACKING ERROR", "error")
+        for widget, row, col in ((self.plot_speed, 0, 0), (self.plot_position, 0, 1),
+                                 (self.plot_voltage, 1, 0), (self.plot_error, 1, 1)):
+            widget.grid(row=row, column=col, sticky="nsew", padx=4, pady=4)
 
-        ttk.Label(left, text="Communication protocol").pack(anchor="w")
-        protocol_box = ttk.Combobox(left, textvariable=self.protocol, values=["TCP", "UDP"],
-                                    state="readonly", width=22)
-        protocol_box.pack(fill="x", pady=(3, 10))
-        protocol_box.bind("<<ComboboxSelected>>", lambda e: self._send_config())
+        side = ttk.Frame(body)
+        side.grid(row=0, column=1, sticky="nsew")
+        controls = ttk.LabelFrame(side, text="CONTROL & NETWORK SETTINGS", padding=12)
+        controls.pack(fill="x", pady=4)
+        ttk.Label(controls, text="Control mode").pack(anchor="w")
+        ttk.Combobox(controls, textvariable=self.vars["mode"], values=("speed", "pos"),
+                     state="readonly").pack(fill="x", pady=(3, 9))
+        ttk.Label(controls, text="Setpoint (rad/s in speed mode, rad in pos mode)").pack(anchor="w")
+        self.setpoint_value = ttk.Label(controls, text="1.00")
+        self.setpoint_value.pack(anchor="e")
+        ttk.Scale(controls, from_=0, to=1.2, variable=self.vars["setpoint"],
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
+        ttk.Label(controls, text="Artificial delay (ms)").pack(anchor="w")
+        self.delay_value = ttk.Label(controls, text="0 ms")
+        self.delay_value.pack(anchor="e")
+        ttk.Scale(controls, from_=0, to=150, variable=self.vars["delay"],
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
+        ttk.Label(controls, text="Packet loss (%)").pack(anchor="w")
+        self.loss_value = ttk.Label(controls, text="0.0 %")
+        self.loss_value.pack(anchor="e")
+        ttk.Scale(controls, from_=0, to=30, variable=self.vars["loss"],
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 11))
+        ttk.Button(controls, text="APPLY SETTINGS  /  SEND ui_config",
+                   command=self.apply_settings).pack(fill="x")
 
-        ttk.Label(left, text="Setpoint (rad/s or rad)").pack(anchor="w")
-        self.setpoint_scale = ttk.Scale(left, from_=0, to=1.2, variable=self.setpoint,
-                                        command=lambda v: self._update_labels())
-        self.setpoint_scale.bind("<ButtonRelease-1>", lambda e: self._send_config())
-        self.setpoint_scale.pack(fill="x", pady=(3, 2))
-        self.setpoint_value = ttk.Label(left, text="1.00")
-        self.setpoint_value.pack(anchor="e", pady=(0, 10))
+        motor = ttk.LabelFrame(side, text="MOTOR SHAFT — LIVE POSITION", padding=10)
+        motor.pack(fill="both", expand=True, pady=4)
+        self.shaft = tk.Canvas(motor, height=190, bg="#111c2e", highlightthickness=0)
+        self.shaft.pack(fill="both", expand=True)
+        self.shaft.bind("<Configure>", lambda _event: self._draw_shaft())
+        self.theta = 0.0
+        self._draw_shaft()
 
-        ttk.Label(left, text="Network delay (ms)").pack(anchor="w")
-        delay_scale = ttk.Scale(left, from_=0, to=150, variable=self.delay,
-                                command=lambda v: self._update_labels())
-        delay_scale.pack(fill="x", pady=(3, 2))
-        delay_scale.bind("<ButtonRelease-1>", lambda e: self._send_config())
-        self.delay_value = ttk.Label(left, text="0 ms")
-        self.delay_value.pack(anchor="e", pady=(0, 10))
+        network = ttk.LabelFrame(side, text="PACKET STATISTICS", padding=10)
+        network.pack(fill="x", pady=4)
+        ttk.Label(network, text="Sent / Received / Lost").grid(row=0, column=0, sticky="w")
+        ttk.Label(network, textvariable=self.metric_vars["packets"],
+                  font=("Segoe UI", 11, "bold"), foreground="#70c7bd").grid(
+                      row=0, column=1, sticky="e", padx=6)
+        network.columnconfigure(1, weight=1)
+        ttk.Label(self.root,
+                  text="ui_telemetry: TCP newline JSON or UDP datagrams     •     ui_config: TCP JSON line",
+                  foreground="#91a4bd", padding=(14, 5)).pack(fill="x")
 
-        ttk.Label(left, text="Packet loss (%)").pack(anchor="w")
-        loss_scale = ttk.Scale(left, from_=0, to=30, variable=self.loss,
-                               command=lambda v: self._update_labels())
-        loss_scale.pack(fill="x", pady=(3, 2))
-        loss_scale.bind("<ButtonRelease-1>", lambda e: self._send_config())
-        self.loss_value = ttk.Label(left, text="0 %")
-        self.loss_value.pack(anchor="e", pady=(0, 12))
+    def _update_control_labels(self):
+        self.setpoint_value.configure(text=f"{self.vars['setpoint'].get():.2f}")
+        self.delay_value.configure(text=f"{self.vars['delay'].get():.0f} ms")
+        self.loss_value.configure(text=f"{self.vars['loss'].get():.1f} %")
 
-        buttons = ttk.Frame(left, style="Card.TFrame")
-        buttons.pack(fill="x", pady=4)
-        ttk.Button(buttons, text="Load CSV Playback", command=self._load_csv).pack(fill="x", pady=3)
-        ttk.Button(buttons, text="Use Demo Mode", command=self._use_demo).pack(fill="x", pady=3)
-        ttk.Button(buttons, text="Send UI Config", command=self._send_config).pack(fill="x", pady=3)
+    def start_listener(self):
+        self.stop_listener(update_status=False)
+        try:
+            port = int(self.vars["port"].get())
+            if not 1 <= port <= 65535:
+                raise ValueError
+            protocol = self.vars["protocol"].get().upper()
+            self.receiver = TelemetryReceiver(self.vars["host"].get().strip(), port,
+                                              protocol, self.events)
+            self.receiver.start()
+            self.vars["status"].set(f"LISTENING  •  {protocol}  •  {self.vars['host'].get()}:{port}")
+        except (ValueError, OSError) as exc:
+            self.vars["status"].set(f"Connection setup failed: {exc}")
+            messagebox.showerror("Listener setup", str(exc))
 
-        ttk.Label(left, text="PACKET COUNTERS", font=("Arial", 12, "bold")).pack(anchor="w", pady=(14, 6))
-        self.counter_labels = {}
-        for key in ("sent", "received", "lost", "seq"):
-            row = ttk.Frame(left, style="Card.TFrame")
-            row.pack(fill="x", pady=2)
-            ttk.Label(row, text=key.capitalize()).pack(side="left")
-            val = ttk.Label(row, text="0", foreground="#55d6be")
-            val.pack(side="right")
-            self.counter_labels[key] = val
+    def stop_listener(self, update_status=True):
+        if self.receiver:
+            self.receiver.stop()
+            self.receiver = None
+        if update_status:
+            self.vars["status"].set("LISTENER STOPPED")
 
-        ttk.Label(right, text="MOTOR SHAFT ANIMATION", font=("Arial", 13, "bold")).pack(anchor="w")
-        self.motor_canvas = tk.Canvas(right, height=205, bg="#101827", highlightthickness=0)
-        self.motor_canvas.pack(fill="x", pady=(8, 12))
-        ttk.Label(right, text="LIVE SPEED TRACE", font=("Arial", 13, "bold")).pack(anchor="w")
-        self.chart = tk.Canvas(right, height=230, bg="#101827", highlightthickness=0)
-        self.chart.pack(fill="both", expand=True, pady=(8, 0))
-        footer = ttk.Frame(outer)
-        footer.pack(fill="x", pady=(10, 0))
-        ttk.Label(footer, text="Data source:").pack(side="left")
-        ttk.Label(footer, textvariable=self.source, foreground="#55d6be",
-                  background="#101827").pack(side="left", padx=5)
-        ttk.Label(footer, text=f"Telemetry TCP listener: {self.cfg['ui_host']}:{self.cfg['ui_port']}",
-                  background="#101827", foreground="#aab7c8").pack(side="right")
+    def apply_settings(self):
+        try:
+            port = int(self.vars["controller_port"].get())
+            if not 1 <= port <= 65535:
+                raise ValueError("Controller config port must be 1–65535")
+            protocol = self.vars["protocol"].get().upper()
+            if protocol not in ("TCP", "UDP"):
+                raise ValueError("Choose TCP or UDP")
+            sender = ConfigSender(self.vars["controller_host"].get().strip(), port)
+            settings = dict(mode=self.vars["mode"].get(), protocol=protocol,
+                            setpoint=self.vars["setpoint"].get(),
+                            delay=self.vars["delay"].get(), loss=self.vars["loss"].get())
+        except ValueError as exc:
+            self.vars["status"].set(f"ui_config not sent: {exc}")
+            return
+        self.vars["status"].set("Sending ui_config ...")
+        # The network part runs in a background thread, so the window never freezes
+        # even when the controller is not running. The result comes back through
+        # self.events and is shown in the status line by _poll().
+        threading.Thread(target=self._send_config_worker, args=(sender, settings),
+                         daemon=True).start()
+        # Apply the selected transport to the incoming telemetry stream too.
+        if self.receiver and self.receiver.protocol != protocol:
+            self.start_listener()
 
-    def _start_listener(self):
-        def listener():
+    def _send_config_worker(self, sender, settings):
+        try:
+            message = sender.send(**settings)
+            self.events.put(("info", f"ui_config sent successfully  •  {message['protocol']}"))
+        except OSError as exc:
+            self.events.put(("warning", f"ui_config not sent (controller unavailable): {exc}"))
+
+    def _poll(self):
+        if self.closing:
+            return
+        changed = False
+        while True:
             try:
-                server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                server.bind((str(self.cfg["ui_host"]), int(self.cfg["ui_port"])))
-                server.listen(3)
-                server.settimeout(1.0)
-                self.server_socket = server
-                while self.running:
-                    try:
-                        conn, _addr = server.accept()
-                    except socket.timeout:
-                        continue
-                    threading.Thread(target=self._read_client, args=(conn,), daemon=True).start()
-            except OSError as exc:
-                self.events.put(("status", f"Listener error: {exc}"))
-        threading.Thread(target=listener, daemon=True).start()
+                kind, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "telemetry":
+                self.samples.append(payload)
+                self.last_rx = time.perf_counter()
+                self._update_metrics(payload)
+                self.theta = payload["theta"]
+                changed = True
+            elif kind == "error":
+                self.vars["status"].set(f"SOCKET ERROR: {payload}")
+            elif kind in ("warning", "info"):
+                self.vars["status"].set(payload)
+                self.status_hold_until = time.perf_counter() + 3.0
+        if (self.receiver and self.last_rx is not None
+                and time.perf_counter() >= getattr(self, "status_hold_until", 0.0)):
+            age = time.perf_counter() - self.last_rx
+            if age < 1.0:
+                self.vars["status"].set(f"LIVE  •  {self.receiver.protocol}  •  data age {age*1000:.0f} ms")
+            else:
+                self.vars["status"].set(f"WAITING FOR DATA  •  last update {age:.1f} s ago")
+        if changed:
+            self._refresh_plots()
+            self._draw_shaft()
+        self.root.after(max(50, int(self.config["refresh_ms"])), self._poll)
 
-    def _read_client(self, conn):
-        buffer = b""
-        try:
-            with conn:
-                while self.running:
-                    chunk = conn.recv(4096)
-                    if not chunk:
-                        break
-                    buffer += chunk
-                    while b"\n" in buffer:
-                        line, buffer = buffer.split(b"\n", 1)
-                        try:
-                            msg = json.loads(line.decode("utf-8"))
-                            self.events.put(("telemetry", msg))
-                        except (UnicodeDecodeError, json.JSONDecodeError):
-                            self.events.put(("status", "Ignored malformed telemetry line"))
-        except OSError:
-            pass
+    def _update_metrics(self, sample):
+        def fmt(value, digits=3):
+            return "—" if value is None or (isinstance(value, float) and math.isnan(value)) else f"{value:.{digits}f}"
+        self.metric_vars["omega"].set(fmt(sample["omega"]))
+        self.metric_vars["theta"].set(fmt(sample["theta"]))
+        self.metric_vars["u"].set(fmt(sample["u"]))
+        error = sample["error"]
+        if math.isnan(error):
+            error = sample["r"] - sample["omega"]
+        self.metric_vars["error"].set(fmt(error))
+        self.metric_vars["rtt"].set(fmt(sample["rtt_ms"], 2))
+        self.metric_vars["seq"].set("—" if sample["seq"] is None else str(sample["seq"]))
+        sent, received, lost = sample["sent"], sample["received"], sample["lost"]
+        self.metric_vars["packets"].set(
+            f"{sent if sent is not None else '—'} / {received if received is not None else '—'} / {lost if lost is not None else '—'}")
 
-    def _update_labels(self):
-        """Called while a slider is dragged: only updates the numbers shown, sends nothing."""
-        self.setpoint_value.configure(text=f"{self.setpoint.get():.2f}")
-        self.delay_value.configure(text=f"{self.delay.get():.0f} ms")
-        self.loss_value.configure(text=f"{self.loss.get():.1f} %")
+    def _refresh_plots(self):
+        data = list(self.samples)
+        speed = [x["omega"] for x in data]
+        reference = [x["r"] for x in data]
+        position = [x["theta"] for x in data]
+        voltage = [x["u"] for x in data]
+        errors = [x["error"] if math.isfinite(x["error"]) else x["r"] - x["omega"] for x in data]
+        self.plot_speed.set_series([("Actual", speed, "#45a7ff"), ("Reference", reference, "#ff8b72")])
+        self.plot_position.set_series([("Position", position, "#55d6be")])
+        self.plot_voltage.set_series([("Voltage", voltage, "#b69cff")])
+        self.plot_error.set_series([("Error", errors, "#ffbd69")])
 
-    def _send_config(self):
-        """Send ui_config once (slider released, dropdown changed or button pressed).
-        The network part runs in a background thread so the window never freezes."""
-        msg = {
-            "type": "ui_config",
-            "mode": self.mode.get(),
-            "protocol": self.protocol.get(),
-            "setpoint": round(self.setpoint.get(), 2),
-            "delay": round(self.delay.get(), 2),
-            "loss": round(self.loss.get(), 2),
-        }
-        self._update_labels()
-        threading.Thread(target=self._send_config_worker, args=(msg,), daemon=True).start()
+    def _draw_shaft(self):
+        canvas = self.shaft
+        canvas.delete("all")
+        w, h = max(canvas.winfo_width(), 180), max(canvas.winfo_height(), 150)
+        cx, cy = w / 2, h / 2
+        radius = min(w, h) * 0.31
+        canvas.create_oval(cx-radius, cy-radius, cx+radius, cy+radius,
+                           outline="#526783", width=5)
+        canvas.create_oval(cx-radius*.72, cy-radius*.72, cx+radius*.72, cy+radius*.72,
+                           outline="#263f5e", width=2)
+        angle = self.theta
+        ex, ey = cx + radius*.88*math.cos(angle), cy - radius*.88*math.sin(angle)
+        canvas.create_line(cx, cy, ex, ey, fill="#70c7bd", width=5, arrow=tk.LAST)
+        canvas.create_oval(cx-7, cy-7, cx+7, cy+7, fill="#e7eef9", outline="")
+        canvas.create_text(cx, h-13, text=f"θ = {self.theta:.3f} rad",
+                           fill="#91a4bd", font=("Segoe UI", 9, "bold"))
 
-    def _send_config_worker(self, msg):
-        try:
-            with socket.create_connection(
-                (str(self.cfg["controller_host"]), int(self.cfg["controller_port"])),
-                timeout=0.35
-            ) as sock:
-                sock.sendall((json.dumps(msg) + "\n").encode("utf-8"))
-            self.events.put(("status", "UI config sent"))
-        except OSError:
-            self.events.put(("status", "Config not sent — controller unavailable (demo still works)"))
-
-    def _load_csv(self):
-        path = filedialog.askopenfilename(filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, newline="", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                rows = list(reader)
-            if not rows:
-                raise ValueError("CSV file is empty")
-            self.csv_rows = rows
-            self.csv_index = 0
-            self.source.set("CSV Playback")
-            self.status.set(f"Loaded {len(rows)} CSV rows")
-        except Exception as exc:
-            messagebox.showerror("CSV error", str(exc))
-
-    def _use_demo(self):
-        self.csv_rows = []
-        self.source.set("Demo")
-        self.status.set("DEMO MODE — simulated motor telemetry")
-
-    def _demo_packet(self):
-        self.demo_time += 0.1
-        target = self.setpoint.get()
-        # Simple illustrative response for UI testing only (not the validated plant model).
-        speed = target * (1.0 - math.exp(-self.demo_time / 1.2))
-        speed += 0.02 * math.sin(self.demo_time * 2.0)
-        if self.mode.get() == "pos":
-            speed = min(target, max(0.0, target * (1.0 - math.exp(-self.demo_time / 1.8))))
-        self.theta += speed * 0.1          # rad/s x 0.1 s = rad
-        return {
-            "seq": self.packet["seq"] + 1, "t_send": time.time(),
-            "r": target, "omega": speed, "theta": self.theta,
-            "u": min(12.0, max(-12.0, (target - speed) * 10.0)),
-            "error": target - speed, "rtt_ms": 2.0 + abs(math.sin(self.demo_time)) * 3.0,
-            "sent": self.packet["sent"] + 1, "received": self.packet["received"] + 1,
-            "lost": self.packet["lost"]
-        }
-
-    def _csv_packet(self):
-        row = self.csv_rows[self.csv_index]
-        self.csv_index = (self.csv_index + 1) % len(self.csv_rows)
-        out = {}
-        for key in ("seq", "r", "omega", "theta", "u", "error", "rtt_ms", "sent", "received", "lost"):
-            if key in row and row[key] != "":
-                try:
-                    out[key] = float(row[key])
-                except ValueError:
-                    pass
-        return out
-
-    def _apply_packet(self, msg):
-        for key in ("seq", "r", "omega", "theta", "u", "error", "rtt_ms", "sent", "received", "lost"):
-            if key in msg:
-                try:
-                    self.packet[key] = float(msg[key])
-                except (TypeError, ValueError):
-                    pass
-        self.source.set("Live telemetry" if not self.csv_rows else "CSV Playback")
-        self.status.set("LIVE TELEMETRY RECEIVED" if not self.csv_rows else "CSV PLAYBACK")
-        self._refresh_values()
-
-    def _refresh_values(self):
-        units = {"r": ".2f", "omega": ".3f", "theta": ".2f", "u": ".2f",
-                 "error": ".3f", "rtt_ms": ".1f"}
-        for key, label in self.metric_labels.items():
-            label.configure(text=format(self.packet.get(key, 0), units[key]))
-        for key, label in self.counter_labels.items():
-            label.configure(text=str(int(self.packet.get(key, 0))))
-
-    def _draw_motor(self):
-        c = self.motor_canvas
-        c.delete("all")
-        w = max(c.winfo_width(), 400)
-        cx, cy = w // 2, 100
-        c.create_rectangle(cx-130, cy-42, cx+90, cy+42, outline="#55d6be", width=3)
-        c.create_text(cx-20, cy, text="DC MOTOR", fill="#e8eef7", font=("Arial", 13, "bold"))
-        c.create_line(cx+90, cy, cx+160, cy, fill="#d5dfeb", width=8)
-        c.create_oval(cx+145, cy-28, cx+201, cy+28, outline="#d5dfeb", width=3)
-        angle = self.packet.get("theta", 0.0)
-        radius = 24
-        x2 = cx+173 + radius * math.cos(angle)
-        y2 = cy + radius * math.sin(angle)
-        c.create_line(cx+173, cy, x2, y2, fill="#ffbd69", width=4)
-        c.create_text(cx, 165, text=f"Angular position: {angle:.2f} rad",
-                      fill="#aab7c8", font=("Arial", 10))
-
-    def _draw_chart(self):
-        c = self.chart
-        c.delete("all")
-        w, h = max(c.winfo_width(), 400), max(c.winfo_height(), 180)
-        left, top, right, bottom = 48, 15, w-15, h-30
-        c.create_rectangle(left, top, right, bottom, outline="#52647a")
-        for i in range(1, 5):
-            y = top + (bottom-top)*i/5
-            c.create_line(left, y, right, y, fill="#26384d")
-        c.create_text(8, top+5, text="rad/s", fill="#aab7c8", anchor="w")
-        hist = getattr(self, "speed_history", [])
-        if len(hist) > 1:
-            maxv = max(0.1, max(hist + [self.setpoint.get()]) * 1.15)   # auto-scale to the data
-            points = []
-            for i, v in enumerate(hist[-100:]):
-                x = left + (right-left) * i / max(1, min(len(hist), 100)-1)
-                y = bottom - (bottom-top) * min(max(v, 0), maxv) / maxv
-                points.extend([x, y])
-            if len(points) >= 4:
-                c.create_line(*points, fill="#55d6be", width=2, smooth=True)
-            sy = bottom - (bottom-top) * min(self.setpoint.get(), maxv) / maxv
-            c.create_line(left, sy, right, sy, fill="#ffbd69", dash=(5, 3), width=2)
-        c.create_text(right-4, top+8, text="Actual speed", fill="#55d6be", anchor="ne")
-        c.create_text(right-4, top+24, text="Setpoint", fill="#ffbd69", anchor="ne")
-
-    def _tick(self):
-        if not self.running:
-            return
-        try:
-            while True:
-                kind, data = self.events.get_nowait()
-                if kind == "telemetry":
-                    self._apply_packet(data)
-                elif kind == "status":
-                    self.status.set(data)
-        except queue.Empty:
-            pass
-
-        if self.csv_rows:
-            self._apply_packet(self._csv_packet())
-        elif self.source.get() == "Demo":
-            self._apply_packet(self._demo_packet())
-
-        hist = getattr(self, "speed_history", [])
-        hist.append(float(self.packet.get("omega", 0)))
-        self.speed_history = hist[-100:]
-        self._draw_motor()
-        self._draw_chart()
-        self._refresh_values()
-        self.root.after(int(self.cfg["refresh_ms"]), self._tick)
-
-    def close(self):
-        self.running = False
-        try:
-            if self.server_socket:
-                self.server_socket.close()
-        except OSError:
-            pass
+    def _close(self):
+        self.closing = True
+        self.stop_listener(update_status=False)
         self.root.destroy()
 
-if __name__ == "__main__":
+
+def main():
+    parser = argparse.ArgumentParser(description="ENME506 Milestone 3 P5 live Digital Twin UI")
+    parser.add_argument("--host", default=None, help="UI bind IP (default: config.yaml or 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=None, help="UI telemetry port")
+    parser.add_argument("--protocol", choices=("TCP", "UDP"), default=None,
+                        help="Incoming telemetry transport")
+    args = parser.parse_args()
+    cfg = read_config()
+    if args.host is not None:
+        cfg["ui_host"] = args.host
+    if args.port is not None:
+        cfg["ui_port"] = args.port
+    if args.protocol is not None:
+        cfg["protocol"] = args.protocol
     root = tk.Tk()
-    app = DigitalTwinUI(root)
-    root.protocol("WM_DELETE_WINDOW", app.close)
+    DigitalTwinUI(root, cfg)
     root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
