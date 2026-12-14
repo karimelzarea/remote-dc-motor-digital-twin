@@ -472,6 +472,7 @@ class DigitalTwinUI:
             self.vars["status"].set("LISTENER STOPPED")
 
     def apply_settings(self):
+        print("[ui] Apply pressed", flush=True)
         try:
             port = int(self.vars["controller_port"].get())
             if not 1 <= port <= 65535:
@@ -486,6 +487,7 @@ class DigitalTwinUI:
                             jitter_ms=self.vars["jitter"].get(),
                             loss_percent=self.vars["loss"].get())
         except ValueError as exc:
+            print(f"[ui] ui_config not sent: {exc}", flush=True)
             self.vars["status"].set(f"ui_config not sent: {exc}")
             return
         self.vars["status"].set("Sending ui_config ...")
@@ -498,9 +500,11 @@ class DigitalTwinUI:
     def _send_config_worker(self, sender, settings):
         try:
             message = sender.send(**settings)
+            print(f"[ui] ui_config sent to {sender.host}:{sender.port}: {message}", flush=True)
             self.events.put(("info", f"ui_config sent  •  {message['mode']}  •  link {message['protocol']}"
                                      f"  •  {message['delay_ms']:.0f} ms"))
-        except OSError as exc:
+        except Exception as exc:   # show any failure instead of dying silently
+            print(f"[ui] ui_config FAILED: {exc!r}", flush=True)
             self.events.put(("warning", f"ui_config not sent (controller unavailable): {exc}"))
 
     def _poll(self):
@@ -522,7 +526,7 @@ class DigitalTwinUI:
                 self.vars["status"].set(f"SOCKET ERROR: {payload}")
             elif kind in ("warning", "info"):
                 self.vars["status"].set(payload)
-                self.status_hold_until = time.perf_counter() + 3.0
+                self.status_hold_until = time.perf_counter() + 5.0
         if (self.receiver and self.last_rx is not None
                 and time.perf_counter() >= getattr(self, "status_hold_until", 0.0)):
             age = time.perf_counter() - self.last_rx
