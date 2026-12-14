@@ -198,7 +198,7 @@ class ConfigSender:
     def send(self, *, mode, protocol, setpoint, delay_ms, jitter_ms, loss_percent):
         message = {
             "type": "ui_config",
-            "seq": int(time.time() * 1000),
+            "seq": int(time.time() * 1000),   # protocol.decode requires a seq field
             "t_send": time.time(),
             "mode": str(mode).lower(),              # "speed" or "position"
             "protocol": str(protocol).lower(),      # "tcp" or "udp"
@@ -323,7 +323,7 @@ class DigitalTwinUI:
         header.pack(fill="x")
         ttk.Label(header, text="REMOTE DC MOTOR  /  DIGITAL TWIN",
                   font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(header, text="ENME506   •   PROJECT 6.2   •   GIU W26",
+        ttk.Label(header, text="ENME506   •   MILESTONE 3   •   P5",
                   foreground="#70c7bd").pack(side="right")
 
         connection = ttk.LabelFrame(self.root, text="LIVE CONNECTION", padding=10)
