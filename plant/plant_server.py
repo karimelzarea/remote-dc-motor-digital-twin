@@ -68,9 +68,15 @@ class PlantServer:
                     continue
                 seq = int(msg["seq"])
                 if seq == 1 and self.last_cmd_seq != 0:
+                    silent = (self.last_cmd_time is None
+                              or now - self.last_cmd_time > self.watchdog_s)
+                    if not silent:
+                        continue      # a late, reordered seq-1 packet from this run: ignore it
                     if self.verbose:
                         print("[plant] seq 1 received -> new run, motor reset")
                     self.reset()
+                if seq <= self.last_cmd_seq:
+                    continue                      # old / duplicated command
                 if seq <= self.last_cmd_seq:
                     continue                      # old / duplicated command
                 self.last_cmd_seq = seq
