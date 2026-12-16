@@ -91,3 +91,58 @@ margin is **185 ms**, 2.7 times larger. In simulation it is also faster at 0 ms 
 0.52 s instead of 1.08 s, overshoot 1.9 %), because it spends less time saturated. The price
 is a slower small-signal response and weaker rejection of fast disturbances. E6 tests both
 gain sets across the delay sweep.
+
+## 3.5 Measured onset of instability vs prediction (MS5)
+
+The E2 sweep uses 20 ms steps, which only places the onset between the 40 ms runs (stable,
+measured RTT 44–50 ms) and the 60 ms runs (oscillating, RTT 63–71 ms). This holds in both
+data sets in the repository, the 13 Dec runs in `experiments/data/` and the 15 Dec re-run in
+`logs/experiments/`: every 40 ms run is stable and every 80 ms and 100 ms run oscillates. To
+compare the measurement with the 67.9 ms prediction more closely, we ran the networked speed
+loop again in 2–4 ms steps around the margin. Each run lasted 10 s instead of 6 s, so that a
+slowly decaying response near the margin is not mistaken for a sustained oscillation.
+
+**Table 3.2 – Fine delay sweep around the margin (speed loop, default gains, 10 s runs)**
+
+| Added delay [ms] | Runs | Measured RTT [ms] | Result | u peak-to-peak, last 1.5 s [V] |
+|---|---|---|---|---|
+| 46 | UDP ×1 | 48 | stable | 0.0 |
+| 50 | UDP ×1 | 54 | stable | 0.0 |
+| 54 | UDP ×1 | 58 | stable | 0.0 |
+| 56 | UDP ×2, TCP ×1 | 58–62 | stable (3/3) | 0.0–0.2 |
+| 58 | UDP ×2, TCP ×1 | 60–69 | 2 of 3 oscillating | 0.0–2.9 |
+| 60 | UDP ×2, TCP ×1 | 68–70 | 1 of 3 oscillating | 0.1–2.4 |
+| 62 | UDP ×2, TCP ×1 | 64–71 | oscillating (3/3) | 14.6–17.0 |
+| 64 | UDP ×1 | 70 | oscillating | 2.6 |
+
+**Result.** Every run up to 56 ms of added delay settles, and every run from 62 ms on
+oscillates. At 62 ms the oscillation is a full limit cycle, with u swinging 15–17 V
+peak-to-peak. The runs at 58–60 ms sit exactly on the boundary: their oscillations are small
+(2.3–2.9 V) and some repeats settle. The measured onset is therefore **58–62 ms of added delay,
+or about 60–70 ms of measured RTT**. The sampled-data prediction of **67.9 ms** lies inside this
+band. The MS1 continuous estimate of 86.8 ms lies well outside it, and so does the 80–87 ms the
+project plan expected.
+
+**Why the onset is a band and not a single number.** The plant publishes its state every
+10 ms, independently of the controller's 10 ms tick. Depending on where these two clocks fall
+relative to each other in a given run, the newest state is between 0 and 10 ms old when the
+controller uses it. The true loop delay therefore varies by up to one sample between runs that
+have the same added delay. This is also why the same added delay gives measured RTTs up to 9 ms
+apart (for example 60 ms → 68–70 ms but 62 ms → 64–71 ms), and why the measured RTT alone does
+not sort the runs perfectly into stable and oscillating. A ±5 ms spread around 67.9 ms matches
+what was observed. Close to the margin the closed loop is barely damped, so whether a 10 s run
+is classified as settled is also sensitive to small timing differences.
+
+**Conclusion for the controller design.** The margin predicted from the exact sampled-data
+model (Section 3.3) agrees with the measurement to within one sample period (10 ms). The
+continuous model used in MS1 over-estimates the margin by about 20 ms. For a controller that
+has to tolerate network delay, the delay margin should be computed from the sampled loop, with
+the derivative filter and the zero-order hold included. To work reliably with more than about
+55 ms of round-trip delay, the default gains need to be replaced, for example by the
+delay-robust gains of Section 3.4.
+
+The fine sweep can be repeated with the commands below (plant in a first terminal, controller in a
+second terminal):
+
+    python plant/plant_server.py --duration 13 --quiet
+    python controller/controller_client.py --protocol udp --delay-ms 58 --duration 10 --log logs/fine/udp_d58.csv
