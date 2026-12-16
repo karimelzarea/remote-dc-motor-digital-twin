@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ENME506 Project 6.2 — Milestone 3 / P5: Live Digital-Twin UI.
+"""ENME506 Project 6.2 — P5: Live Digital-Twin UI.
 
 Single-file, standard-library implementation (Python 3.9+; Tkinter included).
 
@@ -260,9 +260,13 @@ class MiniPlot(tk.Canvas):
             offset = count - len(seq)
             points = []
             for i, value in enumerate(seq):
+                if not math.isfinite(value):
+                    continue
                 x = left + (offset + i) * (right - left) / max(count - 1, 1)
                 y = bottom - (value - low) * (bottom - top) / (high - low)
                 points.extend((x, y))
+            if len(points) < 4:
+                continue
             self.create_line(*points, fill=color, width=2, smooth=True)
         self.create_text(right, height - 8, text=self.unit, anchor="e",
                          fill="#91a4bd", font=("Segoe UI", 7))
@@ -316,6 +320,10 @@ class DigitalTwinUI:
         style.configure("TButton", padding=7, font=("Segoe UI", 9, "bold"))
         style.configure("TEntry", fieldbackground="#17253a", foreground="#e7eef9")
         style.configure("TCombobox", fieldbackground="#17253a", foreground="#e7eef9")
+        style.map("TCombobox", fieldbackground=[("readonly", "#17253a")],
+                  foreground=[("readonly", "#e7eef9")],
+                  selectbackground=[("readonly", "#17253a")],
+                  selectforeground=[("readonly", "#e7eef9")])
         style.configure("Horizontal.TScale", background="#111c2e")
 
     def _build(self):
@@ -323,7 +331,7 @@ class DigitalTwinUI:
         header.pack(fill="x")
         ttk.Label(header, text="REMOTE DC MOTOR  /  DIGITAL TWIN",
                   font=("Segoe UI", 18, "bold")).pack(side="left")
-        ttk.Label(header, text="ENME506   •   MILESTONE 3   •   P5",
+        ttk.Label(header, text="ENME506   •   PROJECT 6.2",
                   foreground="#70c7bd").pack(side="right")
 
         connection = ttk.LabelFrame(self.root, text="LIVE CONNECTION", padding=10)
@@ -373,7 +381,7 @@ class DigitalTwinUI:
         plots.columnconfigure((0, 1), weight=1)
         plots.rowconfigure((0, 1), weight=1)
         self.plot_speed = MiniPlot(plots, "SPEED TRACKING  /  actual vs reference", "rad/s")
-        self.plot_position = MiniPlot(plots, "MOTOR POSITION", "rad")
+        self.plot_position = MiniPlot(plots, "POSITION  /  actual vs reference", "rad")
         self.plot_voltage = MiniPlot(plots, "CONTROL VOLTAGE", "V")
         self.plot_error = MiniPlot(plots, "TRACKING ERROR", "error")
         for widget, row, col in ((self.plot_speed, 0, 0), (self.plot_position, 0, 1),
@@ -382,55 +390,58 @@ class DigitalTwinUI:
 
         side = ttk.Frame(body)
         side.grid(row=0, column=1, sticky="nsew")
-        controls = ttk.LabelFrame(side, text="CONTROL & NETWORK SETTINGS", padding=12)
+        controls = ttk.LabelFrame(side, text="CONTROL & NETWORK SETTINGS", padding=8)
         controls.pack(fill="x", pady=4)
         ttk.Label(controls, text="Control mode").pack(anchor="w")
         mode_box = ttk.Combobox(controls, textvariable=self.vars["mode"],
                                 values=("speed", "position"), state="readonly")
         mode_box.pack(fill="x", pady=(3, 9))
         mode_box.bind("<<ComboboxSelected>>", lambda _e: self._mode_changed())
-        ttk.Label(controls, text="Setpoint (rad/s in speed mode, rad in position mode)").pack(anchor="w")
-        self.setpoint_value = ttk.Label(controls, text="0.50 rad/s")
-        self.setpoint_value.pack(anchor="e")
+        self.setpoint_value = self._slider_title(controls, "Setpoint", "0.50 rad/s")
         self.setpoint_scale = ttk.Scale(controls, from_=0, to=1.2, variable=self.vars["setpoint"],
                                         command=lambda _v: self._update_control_labels())
-        self.setpoint_scale.pack(fill="x", pady=(0, 9))
-        ttk.Label(controls, text="Artificial delay (ms)").pack(anchor="w")
-        self.delay_value = ttk.Label(controls, text="0 ms")
-        self.delay_value.pack(anchor="e")
+        self.setpoint_scale.pack(fill="x", pady=(0, 3))
+        self.delay_value = self._slider_title(controls, "Artificial delay (ms)", "0 ms")
         ttk.Scale(controls, from_=0, to=150, variable=self.vars["delay"],
-                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
-        ttk.Label(controls, text="Jitter (ms)").pack(anchor="w")
-        self.jitter_value = ttk.Label(controls, text="0 ms")
-        self.jitter_value.pack(anchor="e")
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 3))
+        self.jitter_value = self._slider_title(controls, "Jitter (ms)", "0 ms")
         ttk.Scale(controls, from_=0, to=50, variable=self.vars["jitter"],
-                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 9))
-        ttk.Label(controls, text="Packet loss (%)").pack(anchor="w")
-        self.loss_value = ttk.Label(controls, text="0.0 %")
-        self.loss_value.pack(anchor="e")
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 3))
+        self.loss_value = self._slider_title(controls, "Packet loss (%)", "0.0 %")
         ttk.Scale(controls, from_=0, to=30, variable=self.vars["loss"],
-                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 11))
+                  command=lambda _v: self._update_control_labels()).pack(fill="x", pady=(0, 6))
         ttk.Button(controls, text="APPLY SETTINGS  /  SEND ui_config",
                    command=self.apply_settings).pack(fill="x")
 
+        network = ttk.LabelFrame(side, text="PACKET STATISTICS", padding=10)
+        network.pack(fill="x", pady=4)
+        ttk.Label(network, text="Sent / Received / Lost").grid(row=0, column=0, sticky="w")
+        self.packets_label = ttk.Label(network, textvariable=self.metric_vars["packets"],
+                                       font=("Segoe UI", 11, "bold"), foreground="#70c7bd")
+        self.packets_label.grid(row=0, column=1, sticky="e", padx=6)
+        network.columnconfigure(1, weight=1)
+
         motor = ttk.LabelFrame(side, text="MOTOR SHAFT — LIVE POSITION", padding=10)
         motor.pack(fill="both", expand=True, pady=4)
-        self.shaft = tk.Canvas(motor, height=190, bg="#111c2e", highlightthickness=0)
+        self.shaft = tk.Canvas(motor, height=110, bg="#111c2e", highlightthickness=0)
         self.shaft.pack(fill="both", expand=True)
         self.shaft.bind("<Configure>", lambda _event: self._draw_shaft())
         self.theta = 0.0
         self._draw_shaft()
 
-        network = ttk.LabelFrame(side, text="PACKET STATISTICS", padding=10)
-        network.pack(fill="x", pady=4)
-        ttk.Label(network, text="Sent / Received / Lost").grid(row=0, column=0, sticky="w")
-        ttk.Label(network, textvariable=self.metric_vars["packets"],
-                  font=("Segoe UI", 11, "bold"), foreground="#70c7bd").grid(
-                      row=0, column=1, sticky="e", padx=6)
-        network.columnconfigure(1, weight=1)
         ttk.Label(self.root,
                   text="ui_telemetry: UDP datagrams in (port 5002)     •     ui_config: UDP datagram out (port 5003)",
                   foreground="#91a4bd", padding=(14, 5)).pack(fill="x")
+
+    @staticmethod
+    def _slider_title(parent, text, value):
+        """One row: the slider's name on the left, its value (returned) on the right."""
+        row = ttk.Frame(parent)
+        row.pack(fill="x")
+        ttk.Label(row, text=text).pack(side="left")
+        label = ttk.Label(row, text=value)
+        label.pack(side="right")
+        return label
 
     def _update_control_labels(self):
         self.setpoint_value.configure(text=f"{self.vars['setpoint'].get():.2f}")
@@ -558,21 +569,24 @@ class DigitalTwinUI:
     def _refresh_plots(self):
         data = list(self.samples)
         speed = [x["omega"] for x in data]
-        reference = [x["r"] for x in data]
+        # The setpoint belongs to the controlled variable; NaN leaves the other plot without it.
+        speed_ref = [x["r"] if x["mode"] == "speed" else math.nan for x in data]
+        position_ref = [x["r"] if x["mode"] == "position" else math.nan for x in data]
         position = [x["theta"] for x in data]
         voltage = [x["u"] for x in data]
         errors = [x["error"] if math.isfinite(x["error"]) else x["r"] - x["omega"] for x in data]
-        self.plot_speed.set_series([("Actual", speed, "#45a7ff"), ("Reference", reference, "#ff8b72")])
-        self.plot_position.set_series([("Position", position, "#55d6be")])
+        self.plot_speed.set_series([("Actual", speed, "#45a7ff"), ("Reference", speed_ref, "#ff8b72")])
+        self.plot_position.set_series([("Position", position, "#55d6be"),
+                                       ("Reference", position_ref, "#ff8b72")])
         self.plot_voltage.set_series([("Voltage", voltage, "#b69cff")])
         self.plot_error.set_series([("Error", errors, "#ffbd69")])
 
     def _draw_shaft(self):
         canvas = self.shaft
         canvas.delete("all")
-        w, h = max(canvas.winfo_width(), 180), max(canvas.winfo_height(), 150)
-        cx, cy = w / 2, h / 2
-        radius = min(w, h) * 0.31
+        w, h = max(canvas.winfo_width(), 180), max(canvas.winfo_height(), 80)
+        cx, cy = w / 2, (h - 20) / 2
+        radius = min(w, h - 20) * 0.45
         canvas.create_oval(cx-radius, cy-radius, cx+radius, cy+radius,
                            outline="#526783", width=5)
         canvas.create_oval(cx-radius*.72, cy-radius*.72, cx+radius*.72, cy+radius*.72,
@@ -591,7 +605,7 @@ class DigitalTwinUI:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ENME506 Milestone 3 P5 live Digital Twin UI")
+    parser = argparse.ArgumentParser(description="ENME506 Project 6.2 live digital-twin UI")
     parser.add_argument("--host", default=None, help="UI bind IP (default: config.yaml or 0.0.0.0)")
     parser.add_argument("--port", type=int, default=None, help="UI telemetry port")
     parser.add_argument("--controller-host", default=None,

@@ -34,16 +34,17 @@ cd remote-dc-motor-digital-twin
 python3 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m pytest -q                  # 18 tests, about 15 s
+python -m pytest -q                  # 38 tests, about 1 min (UI tests need Tkinter + a display)
 ```
 
 ## Run it
 
-Two terminals, same laptop:
+Three terminals, same laptop:
 
 ```bash
 python plant/plant_server.py                       # terminal 1: plant (TCP 5000 + UDP 5001)
 python controller/controller_client.py             # terminal 2: controller, Ctrl+C to stop
+python ui/twin_ui.py                               # terminal 3: live UI (needs Tkinter)
 ```
 
 Switch transport with **one line** in `config.yaml` (`network.protocol: "udp"`) or with
@@ -65,8 +66,9 @@ Two laptops: see [docs/two_laptop_test.md](docs/two_laptop_test.md).
 ```bash
 python plant/validate_model.py          # model vs MATLAB (< 1 % error)
 python controller/delay_margin.py       # predicted delay margins + Bode figure
-python experiments/run_matrix.py        # E1–E6, 2 repeats, ~13 min, real network
+python experiments/run_matrix.py        # E1–E7, 2 repeats, ~20 min, real sockets
 python analysis/make_figures.py         # all figures + docs/report/results_tables.md
+python docs/build_report.py             # join the sections into docs/report/FULL_REPORT.md
 ```
 
 `python experiments/run_matrix.py --dry-run` does one short run per experiment (~20 s).
@@ -122,6 +124,6 @@ tests in `tests/` must still pass.
 | MS1 Kick-off and setup | done | ✅ |
 | MS2 Local loop + standalone TCP/UDP links | Fri 11 Dec | ✅ |
 | MS3 Networked loop over TCP and UDP | Sun 13 Dec | ✅ (two-laptop test still to do in person) |
-| MS4 Impairments + final UI + experiment runner | Mon 14 Dec (code freeze) | ✅ except the final UI (P5) |
-| MS5 Experiments + section drafts | Tue 15 Dec | ✅ data, figures, P2/P6 drafts |
-| MS6 Report, rehearsal, submission | Wed 16 Dec | P2/P6 sections drafted; merge + submit pending |
+| MS4 Impairments + final UI + experiment runner | Mon 14 Dec (code freeze) | ✅ |
+| MS5 Experiments + section drafts | Tue 15 Dec | ✅ data, figures, all section drafts |
+| MS6 Report, rehearsal, submission | Wed 16 Dec | report merged; section owners to review, two-laptop test and submission pending |

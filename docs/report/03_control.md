@@ -123,6 +123,27 @@ or about 60–70 ms of measured RTT**. The sampled-data prediction of **67.9 ms*
 band. The MS1 continuous estimate of 86.8 ms lies well outside it, and so does the 80–87 ms the
 project plan expected.
 
+**Repeat of the sweep.** The raw logs behind Table 3.2 were not kept, so the sweep was repeated
+on a second computer as experiment E7, with two TCP and two UDP runs at every delay. The logs
+are in `experiments/data/E7/`.
+
+**Table 3.3 – Repeated fine sweep (E7): number of oscillating runs**
+
+| Added delay [ms] | Measured RTT [ms] | TCP | UDP | u peak-to-peak, last 1.5 s [V] |
+|---|---|---|---|---|
+| 46 | 48–56 | 0 of 2 | 0 of 2 | 0.0–0.0 |
+| 50 | 52–58 | 0 of 2 | 0 of 2 | 0.0–0.0 |
+| 54 | 57–63 | 0 of 2 | 0 of 2 | 0.0–0.2 |
+| 56 | 61–66 | 0 of 2 | 2 of 2 | 0.0–2.3 |
+| 58 | 62–64 | 1 of 2 | 1 of 2 | 1.1–3.3 |
+| 60 | 62–70 | 0 of 2 | 1 of 2 | 0.1–14.5 |
+| 62 | 65–71 | 2 of 2 | 1 of 2 | 1.8–19.3 |
+| 64 | 67–73 | 2 of 2 | 2 of 2 | 5.5–18.8 |
+
+All runs up to 54 ms settle and all runs at 64 ms oscillate. Between 56 and 62 ms the outcome
+varies from run to run. The band is slightly wider than in Table 3.2, but it has a similar centre,
+and the prediction of 67.9 ms again lies within the measured RTT of this band.
+
 **Why the onset is a band and not a single number.** The plant publishes its state every
 10 ms, independently of the controller's 10 ms tick. Depending on where these two clocks fall
 relative to each other in a given run, the newest state is between 0 and 10 ms old when the
@@ -141,8 +162,8 @@ the derivative filter and the zero-order hold included. To work reliably with mo
 55 ms of round-trip delay, the default gains need to be replaced, for example by the
 delay-robust gains of Section 3.4.
 
-The fine sweep can be repeated with the commands below (plant in a first terminal, controller in a
-second terminal):
+The whole E7 sweep can be repeated with `python experiments/run_matrix.py --only E7`. To run a
+single point, use two terminals:
 
     python plant/plant_server.py --duration 13 --quiet
     python controller/controller_client.py --protocol udp --delay-ms 58 --duration 10 --log logs/fine/udp_d58.csv

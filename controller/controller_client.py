@@ -71,14 +71,15 @@ class Controller:
         self.last_ack = 0
         self.rtt_ms = float("nan")
         self.running = True
+        self.tracker = SeqTracker()     # kept across protocol switches: the plant's seq continues
         self._connect(self.protocol)
         self._open_ui_sockets()
 
     # ---- transport --------------------------------------------------------------
-    def _connect(self, proto: str) -> None:
+    def _connect(self, proto: str, wait: bool = True) -> None:
         n, imp = self.cfg["network"], self.cfg["impairments"]
         if proto == "tcp":
-            raw = TcpClientLink(n["host"], n["tcp_port"], nodelay=n["tcp_nodelay"])
+            raw = TcpClientLink(n["host"], n["tcp_port"], nodelay=n["tcp_nodelay"], wait=wait)
         elif proto == "udp":
             raw = UdpClientLink(n["host"], n["udp_port"])
         else:
@@ -86,18 +87,18 @@ class Controller:
         self.link = ImpairedLink(raw, proto, tcp_rto_ms=imp["tcp_rto_ms"], seed=imp["seed"],
                                  **self.imp_params)
         self.protocol = proto
-        self.tracker = SeqTracker()
         self.latest = None          # newest state message
         self.latest_rx = None       # its arrival time (perf_counter)
         if self.verbose:
-            print(f"[controller] connected to plant over {proto.upper()} "
+            print(f"[controller] using {proto.upper()} to the plant "
                   f"({n['host']}:{n['tcp_port' if proto == 'tcp' else 'udp_port']})")
 
     def _switch_protocol(self, proto: str) -> None:
         if proto == self.protocol:
             return
         self.link.close()
-        self._connect(proto)        # cmd seq continues, so the plant does not reset
+        # wait=False: never block the control loop; TCP connects in the background.
+        self._connect(proto, wait=False)   # cmd seq continues, so the plant does not reset
 
     def _open_ui_sockets(self) -> None:
         n = self.cfg["network"]
@@ -146,6 +147,10 @@ class Controller:
             if msg.get("type") != "state":
                 continue
             rx = msg.pop("_rx", None) or time.perf_counter()
+            if int(msg["ack"]) > self.cmd_seq:
+                continue                                   # answers a previous controller, not us
+            if self.latest_rx is not None and rx - self.latest_rx > self.watchdog_s:
+                self.tracker.last_seq = 0                  # plant may have restarted: its seq too
             if not self.tracker.accept(int(msg["seq"])):
                 continue                                   # out of order -> discard
             self.latest, self.latest_rx = msg, rx
