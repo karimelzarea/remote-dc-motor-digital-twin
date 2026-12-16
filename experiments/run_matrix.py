@@ -10,6 +10,7 @@ experiments/data/<E>/<run>_rep<k>.csv and summarised in analysis/results/summary
   E4 packet loss      0, 5, 10, 20 %                        x TCP, UDP  (Must)
   E5 position mode    0, 100, 200, 250 ms                   x TCP, UDP  (Should)
   E6 robust gains     default vs delay-robust speed gains, 0-150 ms, UDP (Could)
+  E7 fine sweep       46-64 ms around the predicted delay margin, 10 s, TCP, UDP
 
     python experiments/run_matrix.py                 # everything, 2 repeats
     python experiments/run_matrix.py --only E2,E4
@@ -55,6 +56,9 @@ def build_matrix() -> dict[str, list[dict]]:
     m["E6"] = [{"name": f"udp_{g}_delay{d:03d}",
                 "args": ["--protocol", "udp", "--delay-ms", str(d)] + (["--gains", ROBUST_GAINS] if g == "robust" else [])}
                for g in ("default", "robust") for d in (0, 60, 80, 100, 150)]
+    m["E7"] = [{"name": f"{p}_fine{d:03d}",
+                "args": ["--protocol", p, "--delay-ms", str(d)], "duration": 10.0}
+               for p in ("tcp", "udp") for d in (46, 50, 54, 56, 58, 60, 62, 64)]
     return m
 
 

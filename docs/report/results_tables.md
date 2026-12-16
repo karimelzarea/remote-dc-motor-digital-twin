@@ -79,3 +79,24 @@ Mean over repeats. Status = `stable` or `oscillating` (sustained oscillation = u
 | udp_robust_delay080 | 2 | stable | 5.4 | 1.15 | 0.27 | 0.164 | 0.00 | 84.5 | 84.9 | 0 | 1.5 |
 | udp_robust_delay100 | 2 | stable | 7.9 | 1.21 | 0.28 | 0.182 | 0.00 | 106.3 | 106.7 | 0 | 1.8 |
 | udp_robust_delay150 | 2 | oscillating | 17.7 | 5.04 | 0.27 | 0.340 | 1.31 | 158.2 | 158.6 | 0 | 2.8 |
+
+## E7 fine delay sweep around the margin (10 s runs)
+
+| run | n | status | overshoot % | settling s | rise s | IAE | u p-p end V | RTT mean ms | RTT p95 ms | lost | stale % |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| tcp_fine046 | 2 | stable | 2.9 | 0.99 | 0.32 | 0.147 | 0.00 | 55.2 | 55.7 | 0 | 0.6 |
+| tcp_fine050 | 2 | stable | 3.4 | 1.15 | 0.30 | 0.150 | 0.00 | 55.7 | 56.1 | 0 | 0.6 |
+| tcp_fine054 | 2 | stable | 3.7 | 1.35 | 0.30 | 0.157 | 0.02 | 61.5 | 62.0 | 0 | 0.7 |
+| tcp_fine056 | 2 | stable | 4.3 | 1.62 | 0.29 | 0.162 | 0.09 | 64.9 | 65.8 | 0 | 0.7 |
+| tcp_fine058 | 2 | oscillating/stable | 5.6 | 4.30 | 0.29 | 0.201 | 2.21 | 62.9 | 63.4 | 0 | 0.7 |
+| tcp_fine060 | 2 | stable | 5.4 | 3.09 | 0.29 | 0.191 | 1.36 | 67.6 | 68.1 | 0 | 0.7 |
+| tcp_fine062 | 2 | oscillating | 6.1 | 8.24 | 0.28 | 0.234 | 5.35 | 65.7 | 66.2 | 0 | 0.7 |
+| tcp_fine064 | 2 | oscillating | 6.3 | 9.49 | 0.28 | 0.256 | 8.20 | 67.3 | 67.8 | 0 | 0.7 |
+| udp_fine046 | 2 | stable | 3.2 | 1.12 | 0.31 | 0.148 | 0.00 | 49.8 | 50.3 | 0 | 0.6 |
+| udp_fine050 | 2 | stable | 3.9 | 1.29 | 0.29 | 0.152 | 0.00 | 52.7 | 53.4 | 0 | 0.6 |
+| udp_fine054 | 2 | stable | 4.2 | 1.60 | 0.29 | 0.160 | 0.09 | 59.5 | 60.0 | 0 | 0.7 |
+| udp_fine056 | 2 | oscillating | 5.7 | 4.23 | 0.28 | 0.203 | 2.22 | 60.7 | 61.1 | 0 | 0.7 |
+| udp_fine058 | 2 | oscillating/stable | 5.5 | 3.77 | 0.29 | 0.196 | 1.72 | 63.2 | 63.7 | 0 | 0.7 |
+| udp_fine060 | 2 | oscillating/stable | 5.7 | 1.61 | 0.29 | 0.244 | 7.28 | 65.5 | 70.4 | 0 | 0.8 |
+| udp_fine062 | 2 | oscillating/stable | 6.3 | 3.77 | 0.28 | 0.272 | 10.56 | 68.8 | 69.4 | 0 | 0.8 |
+| udp_fine064 | 2 | oscillating | 7.3 | 9.47 | 0.28 | 0.337 | 16.69 | 71.8 | 73.0 | 0 | 0.8 |

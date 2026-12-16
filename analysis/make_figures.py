@@ -28,7 +28,7 @@ import numpy as np
 
 from analysis.metrics import load_run_csv, step_metrics
 from common.config import load_config
-from controller.local_loop import simulate
+from controller.local_loop import make_motor, simulate
 
 FIG = ROOT / "docs" / "report" / "figures"
 RES = ROOT / "analysis" / "results"
@@ -85,6 +85,21 @@ def save(fig, name):
 
 
 # ---------------------------------------------------------------------------------------
+def fig_open_loop(cfg):
+    """P1: response of the motor alone to 1 V (no controller)."""
+    h = cfg["project"]["plant_step_s"]
+    motor, x = make_motor(cfg), [(0.0, 0.0)]
+    for _ in range(3000):
+        motor.step_rk4(1.0, h)
+        x.append((motor.omega, motor.theta))
+    x = np.array(x)
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+    for ax, y, lab, title in zip(axes, x.T, ("ω [rad/s]", "θ [rad]"), ("Speed", "Position")):
+        ax.plot(np.arange(len(y)) * h, y, color=COL["tcp"])
+        ax.set_xlabel("t [s]"); ax.set_ylabel(lab); ax.set_title(f"{title}, 1 V step, open loop")
+    save(fig, "fig_open_loop.png")
+
+
 def fig_e1(rows, cfg):
     local = simulate(cfg, "speed", duration=6.0)
     fig, (a1, a2) = plt.subplots(2, 1, sharex=True, figsize=(7, 5))
@@ -245,7 +260,8 @@ def tables(rows) -> str:
              "unstable in the linear sense; u is limited to ±12 V so it does not blow up). "
              "Settling time: 2 % band, after the step at t = 0.5 s.", ""]
     for eid, title in (("E1", "E1 baseline"), ("E2", "E2 delay sweep"), ("E3", "E3 jitter (40 ms base)"),
-                       ("E4", "E4 packet loss"), ("E5", "E5 position mode"), ("E6", "E6 default vs robust gains")):
+                       ("E4", "E4 packet loss"), ("E5", "E5 position mode"), ("E6", "E6 default vs robust gains"),
+                       ("E7", "E7 fine delay sweep around the margin (10 s runs)")):
         runs = defaultdict(list)
         for r in rows:
             if r["experiment"] == eid:
@@ -274,6 +290,7 @@ def main() -> None:
     from controller.delay_margin import discrete_margins
     tau_robust = discrete_margins(with_overrides(cfg, **{"control.speed_pid": {"kp": 40.0, "ki": 100.0, "kd": 2.0}}),
                                   "speed")["tau_ms"]
+    fig_open_loop(cfg)
     present = {r["experiment"] for r in rows}
     if "E1" in present: fig_e1(rows, cfg)
     if "E2" in present: fig_e2(rows, cfg, tau)
@@ -281,7 +298,7 @@ def main() -> None:
     if "E4" in present: fig_e4(rows)
     if "E5" in present: fig_e5(rows)
     if "E6" in present: fig_e6(rows, tau, tau_robust)
-    (ROOT / "docs" / "report" / "results_tables.md").write_text(tables(rows))
+    (ROOT / "docs" / "report" / "results_tables.md").write_text(tables(rows), encoding="utf-8")
     print("figures ->", FIG.relative_to(ROOT), "| tables -> docs/report/results_tables.md")
 
 
