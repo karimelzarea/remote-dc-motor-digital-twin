@@ -42,7 +42,7 @@ python -m pytest -q                  # 38 tests, about 1 min (UI tests need Tkin
 Three terminals, same laptop:
 
 ```bash
-python plant/plant_server.py                       # terminal 1: plant (TCP 5000 + UDP 5001)
+python plant/plant_server.py                       # terminal 1: plant (TCP 5010 + UDP 5001)
 python controller/controller_client.py             # terminal 2: controller, Ctrl+C to stop
 python ui/twin_ui.py                               # terminal 3: live UI (needs Tkinter)
 ```
@@ -86,7 +86,7 @@ Newline-delimited JSON over TCP, one JSON object per UDP datagram (`net/protocol
 ```
 
 Command `seq` starts at 1, so `ack: 0` means "no command received yet". Ports: plant TCP
-5000, plant UDP 5001, UI telemetry 5002 (controller → UI), UI config 5003 (UI → controller).
+5010, plant UDP 5001, UI telemetry 5002 (controller → UI), UI config 5003 (UI → controller).
 
 ## Key numbers
 

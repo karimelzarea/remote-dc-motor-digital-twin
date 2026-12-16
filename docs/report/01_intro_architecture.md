@@ -20,7 +20,7 @@ the motor only through a TCP or UDP link. We use it to answer three questions:
  │  MotorModel (RK4, h = 1 ms, real     │◄───────│  PID (Ts = 10 ms), stale-data rule       │
  │  time), ZOH on u, watchdog           │ state  │  ImpairedLink: delay / jitter / loss     │
  │  publishes state at 100 Hz           │───────►│  TCP or UDP (one line in config.yaml)    │
- │  TCP :5000 and UDP :5001             │        │      │ ui_telemetry :5002  ▲ ui_config   │
+ │  TCP :5010 and UDP :5001             │        │      │ ui_telemetry :5002  ▲ ui_config   │
  └──────────────────────────────────────┘        │      ▼                     │ :5003       │
                                                   │  digital-twin UI (P5)                    │
                                                   └──────────────────────────────────────────┘

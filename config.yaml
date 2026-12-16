@@ -13,7 +13,7 @@ network:
   protocol: "tcp"            # "tcp" or "udp"  <- the one line that switches transport
   host: "127.0.0.1"          # IP of the laptop running plant_server.py
   bind: "0.0.0.0"            # the plant listens on all interfaces (needed for two laptops)
-  tcp_port: 5000             # plant TCP port
+  tcp_port: 5010             # plant TCP port (not 5000: macOS AirPlay uses it)
   udp_port: 5001             # plant UDP port
   ui_host: "127.0.0.1"       # IP of the laptop running the UI
   ui_port: 5002              # controller -> UI   (ui_telemetry, UDP)

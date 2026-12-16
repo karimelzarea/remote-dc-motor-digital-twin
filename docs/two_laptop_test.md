@@ -12,7 +12,7 @@ ipconfig getifaddr en0          # macOS: prints A's IP, e.g. 172.20.10.3
 python plant/plant_server.py
 ```
 
-If the firewall asks, **allow incoming connections** for Python (ports 5000 TCP, 5001 UDP).
+If the firewall asks, **allow incoming connections** for Python (ports 5010 TCP, 5001 UDP).
 
 ## 2. Laptop B (controller)
 

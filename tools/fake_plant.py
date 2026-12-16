@@ -4,7 +4,7 @@ Lets P3 (TCP), P4 (UDP) and P5 (UI) test without the real plant. It answers EVER
 immediately with a `state` whose ack = that cmd's seq, and a fake speed that follows u
 through a first-order lag (omega -> 0.1 * u with a 0.1 s time constant).
 
-    python tools/fake_plant.py                 # TCP 5000 and UDP 5001 from config.yaml
+    python tools/fake_plant.py                 # TCP 5010 and UDP 5001 from config.yaml
     python tools/fake_plant.py --echo-only     # state carries u back in 'omega' unchanged
 """
 from __future__ import annotations
