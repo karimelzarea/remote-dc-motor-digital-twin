@@ -44,9 +44,11 @@ without loss both deliver every message in order.
 ## 7.3 E3 – Jitter
 
 At 40 ms base delay, jitter up to ±20 ms did not destabilise the loop over either
-transport: overshoot stayed between 2.3 % and 3.3 %, and the 95th-percentile RTT rose from
-46 to about 62 ms (Fig. `fig_e3_jitter.png`). With UDP, the largest jitter reordered a few
-states, which the controller discarded using their sequence numbers. The loop reacts to
+transport: overshoot stayed between 2.3 % and 3.3 %, and the 95th-percentile RTT over TCP rose
+from 47 to 62 ms (Fig. `fig_e3_jitter.png`). With UDP, jitter
+also reorders states: about 70 of 600 arrived late at ±10 ms and about 200 of 600 at ±20 ms.
+The controller discarded them using their sequence numbers. Because it keeps only the newest
+state, the mean RTT over UDP even fell, from 46 ms to 29 ms at ±20 ms. The loop reacts to
 the *average* delay much more than to its spread, as long as the peak delay stays below
 the margin.
 
