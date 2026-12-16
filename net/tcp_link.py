@@ -276,10 +276,23 @@ class _TcpStream:
 
 
 class TcpClientLink(_TcpStream):
-    """Controller side: connects to the plant, retrying until timeout_s."""
+    """Controller side: connects to the plant and reconnects if the connection drops.
 
-    def __init__(self, host: str, port: int, nodelay: bool = True, timeout_s: float = 10.0):
+    wait=True blocks until connected (ConnectionError after timeout_s). wait=False returns
+    at once and connects in the background; send() returns False until then.
+    """
+    RETRY_S = 0.1
+
+    def __init__(self, host: str, port: int, nodelay: bool = True, timeout_s: float = 10.0,
+                 wait: bool = True):
         super().__init__()
+        self._addr, self._nodelay = (host, port), nodelay
+        if wait:
+            self._connect_blocking(timeout_s)
+        threading.Thread(target=self._keep_connected, daemon=True).start()
+
+    def _connect_blocking(self, timeout_s: float) -> None:
+        host, port = self._addr
         deadline = time.monotonic() + timeout_s
         while True:
             try:
@@ -289,7 +302,21 @@ class TcpClientLink(_TcpStream):
                 if time.monotonic() > deadline:
                     raise ConnectionError(f"could not connect to plant at {host}:{port} (TCP)")
                 time.sleep(0.1)
-        self._attach(sock, nodelay)
+        self._attach(sock, self._nodelay)
+
+    def _keep_connected(self) -> None:
+        while not self._closed.is_set():
+            if self._sock is None:
+                try:
+                    sock = socket.create_connection(self._addr, timeout=1.0)
+                except OSError:
+                    pass
+                else:
+                    if self._closed.is_set():      # close() was called while connecting
+                        sock.close()
+                        return
+                    self._attach(sock, self._nodelay)
+            self._closed.wait(self.RETRY_S)
 
 
 class TcpServerLink(_TcpStream):

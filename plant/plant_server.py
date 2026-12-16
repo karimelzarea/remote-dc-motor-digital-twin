@@ -8,7 +8,8 @@ so the controller can use either transport (or switch while running).
   * publishes `state` every Ts = 10 ms (100 Hz) on the transport that sent the last command,
     with ack = seq of the last command applied (0 = none yet)
   * watchdog: no command for watchdog_ms -> u = 0 V
-  * a command with seq = 1 starts a new run: the motor is reset to rest
+  * a lower seq after the controller was silent for watchdog_ms starts a new run:
+    the motor is reset to rest
   * --load-step T,TORQUE adds a load torque step at T seconds (disturbance demo)
 
     python plant/plant_server.py
@@ -46,6 +47,7 @@ class PlantServer:
                            R=m["armature_resistance"], L=m["armature_inductance"],
                            V_max=cfg["control"]["voltage_limit_v"])
         self.rk4 = m["integrator"] == "rk4"
+        self.state_seq = 0           # never reset: the controller discards lower numbers
         self.links = {"tcp": TcpServerLink(n["bind"], n["tcp_port"], n["tcp_nodelay"]),
                       "udp": UdpServerLink(n["bind"], n["udp_port"])}
         self.running = True
@@ -57,7 +59,6 @@ class PlantServer:
         self.last_cmd_seq = 0
         self.last_cmd_time = None
         self.active = None           # transport of the last command
-        self.state_seq = 0
         self.sim_t = 0.0
         self.run_t0 = None           # sim time when the current run started
 
@@ -67,18 +68,14 @@ class PlantServer:
                 if msg.get("type") != "cmd":
                     continue
                 seq = int(msg["seq"])
-                if seq == 1 and self.last_cmd_seq != 0:
-                    silent = (self.last_cmd_time is None
-                              or now - self.last_cmd_time > self.watchdog_s)
-                    if not silent:
-                        continue      # a late, reordered seq-1 packet from this run: ignore it
+                if seq <= self.last_cmd_seq:
+                    if now - self.last_cmd_time <= self.watchdog_s:
+                        continue      # old, duplicated or reordered command from this run
+                    # The controller went silent and its seq started again: a new run. Any low
+                    # seq counts, not only 1, because the first packets may be lost or ignored.
                     if self.verbose:
-                        print("[plant] seq 1 received -> new run, motor reset")
+                        print(f"[plant] seq restarted at {seq} -> new run, motor reset")
                     self.reset()
-                if seq <= self.last_cmd_seq:
-                    continue                      # old / duplicated command
-                if seq <= self.last_cmd_seq:
-                    continue                      # old / duplicated command
                 self.last_cmd_seq = seq
                 self.u = float(msg["u"])
                 self.last_cmd_time = now
